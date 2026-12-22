@@ -47,11 +47,7 @@ jobs:
           -e CONFIG_KPROBES \
           -e CONFIG_HAVE_KPROBES \
           -e CONFIG_KPROBE_EVENTS \
-          -e CONFIG_OVERLAY_FS \
-          -e CONFIG_MODULE_FORCE_LOAD \
-          -d CONFIG_MODVERSIONS \
-          -d CONFIG_MODULE_SIG \
-          -d CONFIG_MODULE_SIG_FORCE
+          -e CONFIG_OVERLAY_FS
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
 
     - name: Compile Kernel
@@ -66,7 +62,6 @@ jobs:
         gh repo clone osm0sis/AnyKernel3 AnyKernel3 -- --depth=1
         rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
         cp out/arch/arm64/boot/Image.gz AnyKernel3/
-        find out/arch/arm64/boot/dts -name '*.dtb' -exec cat {} + > AnyKernel3/dtb
         cat << 'EOF' > AnyKernel3/anykernel.sh
         ### AnyKernel3 Ramdisk Mod Script
         properties() { '
@@ -86,10 +81,10 @@ jobs:
         flash_boot;
         EOF
         cd AnyKernel3
-        zip -r9 ../Anarchy-guamp-KSU-v2.zip *
+        zip -r9 ../Anarchy-guamp-KSU-v3.zip *
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: Anarchy-guamp-KSU-v2
-        path: Anarchy-guamp-KSU-v2.zip
+        name: Anarchy-guamp-KSU-v3
+        path: Anarchy-guamp-KSU-v3.zip

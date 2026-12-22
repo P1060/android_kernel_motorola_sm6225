@@ -48,6 +48,16 @@ jobs:
           -e CONFIG_HAVE_KPROBES \
           -e CONFIG_KPROBE_EVENTS \
           -e CONFIG_OVERLAY_FS \
+          -e CONFIG_TOUCHSCREEN_NT36xxx_HOSTDL_SPI_MMI \
+          -e CONFIG_INPUT_TOUCHSCREEN_ILI_9882_MMI \
+          -e CONFIG_INPUT_HIMAX_V3_MMI \
+          -e CONFIG_TOUCHSCREEN_CHIPONE_TDDI \
+          -e CONFIG_MMI_INFO \
+          -e CONFIG_MMI_ANNOTATE \
+          -e CONFIG_MMI_SYS_TEMP \
+          -e CONFIG_INPUT_QPNP_POWER_ON_MMI \
+          -e CONFIG_ABOV_SAR_MMI_OVERLAY \
+          -e CONFIG_INPUT_GOODIX_FOD_MMI \
           -e CONFIG_MODULE_FORCE_LOAD \
           -e CONFIG_MODULE_FORCE_VERMAGIC \
           -d CONFIG_CFI_CLANG \
@@ -57,27 +67,24 @@ jobs:
           -d CONFIG_MODULE_SIG_FORCE
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
 
-    - name: Compile Kernel and Modules
+    - name: Compile Kernel
       run: |
         export PATH="$PWD/clang/bin:$PATH"
         make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-        make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 INSTALL_MOD_PATH=modules INSTALL_MOD_STRIP=1 modules_install
 
     - name: Package AnyKernel3
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
         gh repo clone osm0sis/AnyKernel3 AnyKernel3 -- --depth=1
-        rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/patch AnyKernel3/ramdisk
-        mkdir -p AnyKernel3/modules/system/vendor/lib/modules
-        find out/modules -name '*.ko' -exec cp {} AnyKernel3/modules/system/vendor/lib/modules/ \;
+        rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
         cp out/arch/arm64/boot/Image.gz AnyKernel3/
         cat << 'EOF' > AnyKernel3/anykernel.sh
         ### AnyKernel3 Ramdisk Mod Script
         properties() { '
         kernel.string=Anarchy-guamp-KSU
         do.devicecheck=0
-        do.modules=1
+        do.modules=0
         do.systemless=1
         do.cleanup=1
         do.cleanuponabort=0
@@ -91,10 +98,10 @@ jobs:
         flash_boot;
         EOF
         cd AnyKernel3
-        zip -r9 ../Anarchy-guamp-KSU-v5.zip *
+        zip -r9 ../Anarchy-guamp-KSU-v7.zip *
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: Anarchy-guamp-KSU-v5
-        path: Anarchy-guamp-KSU-v5.zip
+        name: Anarchy-guamp-KSU-v7
+        path: Anarchy-guamp-KSU-v7.zip

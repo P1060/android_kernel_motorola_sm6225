@@ -1,4 +1,4 @@
-name: Build Kernel guamp (LineageOS 24.0)
+name: Build Kernel guamp
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: Checkout Kernel Source
+      - name: Checkout Kernel
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
@@ -19,27 +19,22 @@ jobs:
 
       - name: Download ZyC Clang
         run: |
+          git clone --depth=1 https://github.com/ZyCromerZ/Clang zyc-repo
           mkdir -p clang
-          CLANG_URL=$(curl -s https://githubusercontent.com)
-          wget -q "$CLANG_URL" -O clang.tar.gz
+          wget -q "$(cat zyc-repo/Clang-16-link.txt)" -O clang.tar.gz
           tar -xf clang.tar.gz -C clang
-          rm clang.tar.gz
+          rm -rf clang.tar.gz zyc-repo
 
       - name: Setup KernelSU Next
         run: |
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next
 
-      - name: Configure Kernel (guamp)
+      - name: Configure Kernel
         run: |
           export PATH="$PWD/clang/bin:$PATH"
           make O=out ARCH=arm64 vendor/bengal-perf_defconfig
           ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/ext_config/moto-bengal.config arch/arm64/configs/vendor/ext_config/guamp-default.config
-          ./scripts/config --file out/.config \
-            -e CONFIG_KSU \
-            -e CONFIG_KPROBES \
-            -e CONFIG_HAVE_KPROBES \
-            -e CONFIG_KPROBE_EVENTS \
-            -e CONFIG_OVERLAY_FS
+          ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_HAVE_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
 
       - name: Compile Kernel
@@ -47,9 +42,9 @@ jobs:
           export PATH="$PWD/clang/bin:$PATH"
           make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
-      - name: Package with AnyKernel3
+      - name: Package AnyKernel3
         run: |
-          git clone --depth=1 https://github.com
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3
           rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
           cp out/arch/arm64/boot/Image.gz AnyKernel3/
           [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/
@@ -60,83 +55,8 @@ jobs:
           cd AnyKernel3
           zip -r9 ../Anarchy-guamp-KSU.zip *
 
-      - name: Upload Kernel Artifact
+      - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Anarchy-guamp-KSU
           path: Anarchy-guamp-KSU.zip
-name: Build Anarchy Kernel S9
-
-on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
-
-jobs:
-  build:
-    runs-on: ubuntu-24.04
-
-    steps:
-      - name: Checkout Kernel Source
-        uses: actions/checkout@v4
-
-      - name: Install Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3
-
-      - name: Clone Eva GCC Toolchains (ARM64 & ARM32)
-        run: |
-          PROTO="https"
-          HOST="github.com"
-          REPO64="mvaisakh/gcc-arm64"
-          REPO32="mvaisakh/gcc-arm"
-          git clone --depth=1 "$PROTO://$HOST/$REPO64.git" toolchain
-          git clone --depth=1 "$PROTO://$HOST/$REPO32.git" toolchain32
-
-      - name: Compile Kernel & DTB
-        run: |
-          export ARCH=arm64
-          export CROSS_COMPILE=$(pwd)/toolchain/bin/aarch64-elf-
-          export CROSS_COMPILE_ARM32=$(pwd)/toolchain32/bin/arm-eabi-
-          mkdir -p out
-          make -C $(pwd) O=$(pwd)/out starqlte_chn_open_defconfig
-          make -j$(nproc --all) -C $(pwd) O=$(pwd)/out KCFLAGS="-march=armv8.2-a+crypto+crc"
-          chmod +x ./tools/dtbTool
-          ./tools/dtbTool -o out/dt.img -s 4096 -p out/scripts/dtc/ out/arch/arm64/boot/dts/samsung/
-          cat out/arch/arm64/boot/Image.gz out/dt.img > out/arch/arm64/boot/Image.gz-dtb
-
-      - name: Package AnyKernel3
-        run: |
-          PROTO="https"
-          HOST="github.com"
-          REPO="osm0sis/AnyKernel3"
-          git clone --depth=1 "$PROTO://$HOST/$REPO.git" anykernel
-          rm -rf anykernel/.git anykernel/README.md
-          cp out/arch/arm64/boot/Image.gz-dtb anykernel/
-          cat << 'EOF' > anykernel/anykernel.sh
-          properties() { '
-          kernel.string=Anarchy Kernel Custom S9
-          do.devicecheck=0
-          do.modules=0
-          do.systemless=1
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=starqltechn
-          device.name2=starqlte
-          '; }
-          block=/dev/block/platform/soc/1d84000.ufshc/by-name/boot;
-          is_slot_device=0;
-          ramdisk_compression=auto;
-          . tools/ak3-core.sh;
-          dump_boot;
-          write_boot;
-          EOF
-          cd anykernel && zip -r9 ../AnarchyKernel-S9-Custom.zip *
-
-      - name: Upload Kernel Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: AnarchyKernel-S9-Custom
-          path: AnarchyKernel-S9-Custom.zip

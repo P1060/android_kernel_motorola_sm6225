@@ -2,6 +2,11 @@ name: Build Kernel guamp
 
 on:
   workflow_dispatch:
+    inputs:
+      ksu:
+        description: "Incluir KernelSU (deixe desligado até o touch funcionar)"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -28,6 +33,7 @@ jobs:
         rm -rf clang.tar.gz zyc-repo
 
     - name: Setup KernelSU
+      if: ${{ inputs.ksu }}
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
@@ -40,32 +46,13 @@ jobs:
     - name: Configure Kernel
       run: |
         export PATH="$PWD/clang/bin:$PATH"
-        make O=out ARCH=arm64 vendor/bengal-perf_defconfig
+        make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 vendor/bengal-perf_defconfig
         ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/ext_config/moto-bengal.config arch/arm64/configs/vendor/ext_config/guamp-default.config
-        ./scripts/config --file out/.config \
-          -e CONFIG_KSU \
-          -e CONFIG_KPROBES \
-          -e CONFIG_HAVE_KPROBES \
-          -e CONFIG_KPROBE_EVENTS \
-          -e CONFIG_OVERLAY_FS \
-          -e CONFIG_TOUCHSCREEN_NT36xxx_HOSTDL_SPI_MMI \
-          -e CONFIG_INPUT_TOUCHSCREEN_ILI_9882_MMI \
-          -e CONFIG_INPUT_HIMAX_V3_MMI \
-          -e CONFIG_TOUCHSCREEN_CHIPONE_TDDI \
-          -e CONFIG_MMI_INFO \
-          -e CONFIG_MMI_ANNOTATE \
-          -e CONFIG_MMI_SYS_TEMP \
-          -e CONFIG_INPUT_QPNP_POWER_ON_MMI \
-          -e CONFIG_ABOV_SAR_MMI_OVERLAY \
-          -e CONFIG_INPUT_GOODIX_FOD_MMI \
-          -e CONFIG_MODULE_FORCE_LOAD \
-          -e CONFIG_MODULE_FORCE_VERMAGIC \
-          -d CONFIG_CFI_CLANG \
-          -d CONFIG_CFI_PERMISSIVE \
-          -d CONFIG_MODVERSIONS \
-          -d CONFIG_MODULE_SIG \
-          -d CONFIG_MODULE_SIG_FORCE
+        if [ "${{ inputs.ksu }}" = "true" ]; then
+          ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS
+        fi
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+        grep -E "MODVERSIONS|MODULE_|CFI|TOUCH|HIMAX|ILI|CHIPONE|NT36|CONFIG_KSU" out/.config || true
 
     - name: Compile Kernel
       run: |
@@ -82,8 +69,9 @@ jobs:
         cat << 'EOF' > AnyKernel3/anykernel.sh
         ### AnyKernel3 Ramdisk Mod Script
         properties() { '
-        kernel.string=Anarchy-guamp-KSU
-        do.devicecheck=0
+        kernel.string=Anarchy-guamp
+        do.devicecheck=1
+        device.name1=guamp
         do.modules=0
         do.systemless=1
         do.cleanup=1
@@ -98,10 +86,12 @@ jobs:
         flash_boot;
         EOF
         cd AnyKernel3
-        zip -r9 ../Anarchy-guamp-KSU-v7.zip *
+        zip -r9 ../Anarchy-guamp.zip *
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: Anarchy-guamp-KSU-v7
-        path: Anarchy-guamp-KSU-v7.zip
+        name: Anarchy-guamp-ksu-${{ inputs.ksu }}
+        path: |
+          Anarchy-guamp.zip
+          out/.config

@@ -37,17 +37,23 @@ jobs:
         grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
         grep -q "kernelsu" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-    - name: Configure Kernel
+        - name: Configure Kernel
       run: |
         export PATH="$PWD/clang/bin:$PATH"
         make O=out ARCH=arm64 vendor/bengal-perf_defconfig
         ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/ext_config/moto-bengal.config arch/arm64/configs/vendor/ext_config/guamp-default.config
+        sed -i 's/^\(CONFIG_TOUCHSCREEN_.*\)=m/\1=y/' out/.config
         ./scripts/config --file out/.config \
           -e CONFIG_KSU \
           -e CONFIG_KPROBES \
           -e CONFIG_HAVE_KPROBES \
           -e CONFIG_KPROBE_EVENTS \
-          -e CONFIG_OVERLAY_FS
+          -e CONFIG_OVERLAY_FS \
+          -e CONFIG_MODULE_FORCE_LOAD \
+          -e CONFIG_MODULE_FORCE_VERMAGIC \
+          -d CONFIG_MODVERSIONS \
+          -d CONFIG_MODULE_SIG \
+          -d CONFIG_MODULE_SIG_FORCE
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
 
     - name: Compile Kernel

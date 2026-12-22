@@ -18,16 +18,20 @@ jobs:
         sudo apt-get install -y bc bison build-essential ccache curl flex git libncurses5-dev libssl-dev libxml2-utils lzop python3 python-is-python3 unzip wget zip zstd
 
     - name: Download ZyC Clang
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        git clone --depth=1 https://github.com zyc-repo
+        gh repo clone ZyCromerZ/Clang zyc-repo -- --depth=1
         mkdir -p clang
         wget -q "$(cat zyc-repo/Clang-16-link.txt)" -O clang.tar.gz
         tar -xf clang.tar.gz -C clang
         rm -rf clang.tar.gz zyc-repo
 
     - name: Setup KernelSU
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        git clone https://github.com
+        gh repo clone tiann/KernelSU KernelSU
         cd KernelSU && git checkout v0.9.5 && cd ..
         ln -sf $(pwd)/KernelSU/kernel drivers/kernelsu
         grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
@@ -47,8 +51,10 @@ jobs:
         make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
     - name: Package AnyKernel3
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        git clone --depth=1 https://github.com
+        gh repo clone osm0sis/AnyKernel3 AnyKernel3 -- --depth=1
         rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
         cp out/arch/arm64/boot/Image.gz AnyKernel3/
         [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/

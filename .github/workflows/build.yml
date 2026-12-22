@@ -7,6 +7,10 @@ on:
         description: "Incluir KernelSU"
         type: boolean
         default: true
+      lz4kd:
+        description: "Incluir LZ4KD (desmarque se a build falhar nele)"
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -43,27 +47,39 @@ jobs:
         grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
         grep -q "kernelsu" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-    - name: Backport lz4kd
+    - name: Backport LZ4KD
+      if: ${{ inputs.lz4kd }}
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        gh repo clone Andrey0800770/samsung_sdm845-kernel sdm845-ref -- --depth=1
-        if [ -f sdm845-ref/crypto/lz4kd.c ] && [ -f sdm845-ref/include/linux/lz4kd.h ]; then
-          cp sdm845-ref/crypto/lz4kd.c crypto/
-          cp sdm845-ref/include/linux/lz4kd.h include/linux/
-          grep -q "CONFIG_CRYPTO_LZ4KD" crypto/Makefile || echo 'obj-$(CONFIG_CRYPTO_LZ4KD) += lz4kd.o' >> crypto/Makefile
-          if ! grep -q "config CRYPTO_LZ4KD" crypto/Kconfig; then
-            cat << 'EOF' >> crypto/Kconfig
+        gh repo clone SukiSU-Ultra/SukiSU_patch suki -- --depth=1
+        SRC=suki/other/zram/lz4k
+        test -f $SRC/crypto/lz4kd.c
+        test -d $SRC/lib/lz4kd
+        cp $SRC/include/linux/lz4kd.h include/linux/
+        cp $SRC/crypto/lz4kd.c crypto/
+        cp -r $SRC/lib/lz4kd lib/
+        rm -rf suki
 
-        config CRYPTO_LZ4KD
-        	tristate "LZ4KD compression algorithm"
-        	select CRYPTO_ALGAPI
-        	help
-        	  LZ4KD compression algorithm optimized for zRAM.
-        EOF
-          fi
-        fi
-        rm -rf sdm845-ref
+        # o zram do 4.19 precisa da API crypto_alg
+        grep -q "crypto_register_alg" crypto/lz4kd.c
+
+        SYMS=$(grep -ohE "CONFIG_[A-Z0-9_]+" lib/lz4kd/Makefile | sed 's/^CONFIG_//' | sort -u)
+        echo "Simbolos da lib: $SYMS"
+        echo 'obj-y += lz4kd/' >> lib/Makefile
+        for s in $SYMS; do
+          printf '\nconfig %s\n\ttristate\n' "$s" >> lib/Kconfig
+        done
+
+        echo 'obj-$(CONFIG_CRYPTO_LZ4KD) += lz4kd.o' >> crypto/Makefile
+        {
+          printf '\nconfig CRYPTO_LZ4KD\n\ttristate "LZ4KD compression"\n'
+          printf '\tdepends on CRYPTO\n\tselect CRYPTO_ALGAPI\n'
+          for s in $SYMS; do printf '\tselect %s\n' "$s"; done
+        } >> crypto/Kconfig
+
+        sed -i '0,/"lzo",/s//"lzo",\n#if IS_ENABLED(CONFIG_CRYPTO_LZ4KD)\n\t"lz4kd",\n#endif/' drivers/block/zram/zcomp.c
+        grep -q '"lz4kd"' drivers/block/zram/zcomp.c
 
     - name: Configure Kernel
       run: |
@@ -76,16 +92,28 @@ jobs:
           -e CONFIG_DEFAULT_BBR \
           -d CONFIG_DEFAULT_CUBIC \
           --set-str CONFIG_DEFAULT_TCP_CONG "bbr" \
-          -e CONFIG_CRYPTO_LZ4KD
+          -e CONFIG_NET_SCH_FQ \
+          -e CONFIG_ZSMALLOC \
+          -e CONFIG_ZRAM \
+          -e CONFIG_CRYPTO_LZ4 \
+          -e CONFIG_CRYPTO_ZSTD
+        if [ "${{ inputs.lz4kd }}" = "true" ]; then
+          ./scripts/config --file out/.config -e CONFIG_CRYPTO_LZ4KD
+        fi
         if [ "${{ inputs.ksu }}" = "true" ]; then
           ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS
         fi
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+        grep -E "LZ4KD|TCP_CONG|CONFIG_ZRAM|ZSMALLOC|ZSTD|CONFIG_KSU" out/.config || true
+        if [ "${{ inputs.lz4kd }}" = "true" ]; then
+          grep -q "CONFIG_CRYPTO_LZ4KD=y" out/.config
+        fi
 
     - name: Compile Kernel
       run: |
         export PATH="$PWD/clang/bin:$PATH"
-        make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS="-mtune=cortex-a73.cortex-a53"
+        make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS="-mtune=cortex-a53"
+        find out/arch/arm64/boot -name "*.dtb*"
 
     - name: Package AnyKernel3
       env:
@@ -94,7 +122,11 @@ jobs:
         gh repo clone osm0sis/AnyKernel3 AnyKernel3 -- --depth=1
         rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
         cp out/arch/arm64/boot/Image.gz AnyKernel3/
-        [ -f out/arch/arm64/boot/dts/vendor/qcom/bengal.dtb ] && cp out/arch/arm64/boot/dts/vendor/qcom/bengal.dtb AnyKernel3/dtb
+        if [ -f out/arch/arm64/boot/dts/vendor/qcom/bengal.dtb ]; then
+          cp out/arch/arm64/boot/dts/vendor/qcom/bengal.dtb AnyKernel3/dtb
+        else
+          echo "::warning::bengal.dtb nao encontrado, zip sem dtb"
+        fi
         cat << 'EOF' > AnyKernel3/anykernel.sh
         ### AnyKernel3 Ramdisk Mod Script
         properties() { '
@@ -121,4 +153,6 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: Anarchy-guamp-Final-ksu-${{ inputs.ksu }}
-        path: Anarchy-guamp-Final.zip
+        path: |
+          Anarchy-guamp-Final.zip
+          out/.config

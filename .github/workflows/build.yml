@@ -25,9 +25,13 @@ jobs:
           tar -xf clang.tar.gz -C clang
           rm -rf clang.tar.gz zyc-repo
 
-      - name: Setup KernelSU Next
-        run: |
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s legacy
+      - name: Setup KernelSU
+      run: |
+        git clone https://github.com
+        cd KernelSU && git checkout v0.9.5 && cd ..
+        ln -sf $(pwd)/KernelSU/kernel drivers/kernelsu
+        grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+        grep -q "kernelsu" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
       - name: Configure Kernel
         run: |

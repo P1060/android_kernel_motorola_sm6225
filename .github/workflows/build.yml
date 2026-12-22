@@ -25,7 +25,7 @@ jobs:
           tar -xf clang.tar.gz -C clang
           rm -rf clang.tar.gz zyc-repo
 
-            - name: Setup KernelSU Next
+       - name: Setup KernelSU Next
         run: |
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s legacy
 

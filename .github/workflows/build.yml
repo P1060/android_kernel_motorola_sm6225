@@ -43,11 +43,40 @@ jobs:
         grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
         grep -q "kernelsu" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
+    - name: Backport lz4kd
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh repo clone Andrey0800770/samsung_sdm845-kernel sdm845-ref -- --depth=1
+        if [ -f sdm845-ref/crypto/lz4kd.c ] && [ -f sdm845-ref/include/linux/lz4kd.h ]; then
+          cp sdm845-ref/crypto/lz4kd.c crypto/
+          cp sdm845-ref/include/linux/lz4kd.h include/linux/
+          grep -q "CONFIG_CRYPTO_LZ4KD" crypto/Makefile || echo 'obj-$(CONFIG_CRYPTO_LZ4KD) += lz4kd.o' >> crypto/Makefile
+          if ! grep -q "config CRYPTO_LZ4KD" crypto/Kconfig; then
+            cat << 'EOF' >> crypto/Kconfig
+
+        config CRYPTO_LZ4KD
+        	tristate "LZ4KD compression algorithm"
+        	select CRYPTO_ALGAPI
+        	help
+        	  LZ4KD compression algorithm optimized for zRAM.
+        EOF
+          fi
+        fi
+        rm -rf sdm845-ref
+
     - name: Configure Kernel
       run: |
         export PATH="$PWD/clang/bin:$PATH"
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 vendor/bengal-perf_defconfig
         ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/ext_config/moto-bengal.config arch/arm64/configs/vendor/ext_config/guamp-default.config
+        ./scripts/config --file out/.config \
+          -e CONFIG_TCP_CONG_ADVANCED \
+          -e CONFIG_TCP_CONG_BBR \
+          -e CONFIG_DEFAULT_BBR \
+          -d CONFIG_DEFAULT_CUBIC \
+          --set-str CONFIG_DEFAULT_TCP_CONG "bbr" \
+          -e CONFIG_CRYPTO_LZ4KD
         if [ "${{ inputs.ksu }}" = "true" ]; then
           ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS
         fi
@@ -56,7 +85,7 @@ jobs:
     - name: Compile Kernel
       run: |
         export PATH="$PWD/clang/bin:$PATH"
-        make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+        make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS="-mtune=cortex-a73.cortex-a53"
 
     - name: Package AnyKernel3
       env:
@@ -69,7 +98,7 @@ jobs:
         cat << 'EOF' > AnyKernel3/anykernel.sh
         ### AnyKernel3 Ramdisk Mod Script
         properties() { '
-        kernel.string=Anarchy-guamp-UV
+        kernel.string=Anarchy-guamp-Final
         do.devicecheck=1
         device.name1=guamp
         do.modules=0
@@ -86,10 +115,10 @@ jobs:
         flash_boot;
         EOF
         cd AnyKernel3
-        zip -r9 ../Anarchy-guamp-UV.zip *
+        zip -r9 ../Anarchy-guamp-Final.zip *
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: Anarchy-guamp-UV-ksu-${{ inputs.ksu }}
-        path: Anarchy-guamp-UV.zip
+        name: Anarchy-guamp-Final-ksu-${{ inputs.ksu }}
+        path: Anarchy-guamp-Final.zip

@@ -7,25 +7,25 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: Checkout Kernel
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
+    - name: Checkout Kernel
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
 
-      - name: Install Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git libncurses5-dev libssl-dev libxml2-utils lzop python3 python-is-python3 unzip wget zip zstd
+    - name: Install Dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y bc bison build-essential ccache curl flex git libncurses5-dev libssl-dev libxml2-utils lzop python3 python-is-python3 unzip wget zip zstd
 
-      - name: Download ZyC Clang
-        run: |
-          git clone --depth=1 https://github.com/ZyCromerZ/Clang zyc-repo
-          mkdir -p clang
-          wget -q "$(cat zyc-repo/Clang-16-link.txt)" -O clang.tar.gz
-          tar -xf clang.tar.gz -C clang
-          rm -rf clang.tar.gz zyc-repo
+    - name: Download ZyC Clang
+      run: |
+        git clone --depth=1 https://github.com zyc-repo
+        mkdir -p clang
+        wget -q "$(cat zyc-repo/Clang-16-link.txt)" -O clang.tar.gz
+        tar -xf clang.tar.gz -C clang
+        rm -rf clang.tar.gz zyc-repo
 
-      - name: Setup KernelSU
+    - name: Setup KernelSU
       run: |
         git clone https://github.com
         cd KernelSU && git checkout v0.9.5 && cd ..
@@ -33,34 +33,34 @@ jobs:
         grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
         grep -q "kernelsu" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-      - name: Configure Kernel
-        run: |
-          export PATH="$PWD/clang/bin:$PATH"
-          make O=out ARCH=arm64 vendor/bengal-perf_defconfig
-          ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/ext_config/moto-bengal.config arch/arm64/configs/vendor/ext_config/guamp-default.config
-          ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_HAVE_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS
-          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+    - name: Configure Kernel
+      run: |
+        export PATH="$PWD/clang/bin:$PATH"
+        make O=out ARCH=arm64 vendor/bengal-perf_defconfig
+        ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/ext_config/moto-bengal.config arch/arm64/configs/vendor/ext_config/guamp-default.config
+        ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_HAVE_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS
+        make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
 
-      - name: Compile Kernel
-        run: |
-          export PATH="$PWD/clang/bin:$PATH"
-          make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+    - name: Compile Kernel
+      run: |
+        export PATH="$PWD/clang/bin:$PATH"
+        make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
-      - name: Package AnyKernel3
-        run: |
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3
-          rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
-          cp out/arch/arm64/boot/Image.gz AnyKernel3/
-          [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/
-          [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/
-          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
-          sed -i 's/block=\/dev\/block\/platform\/omap\/omap_hsmmc.0\/by-name\/boot;/block=auto;/g' AnyKernel3/anykernel.sh
-          sed -i 's/is_slot_device=0;/is_slot_device=1;/g' AnyKernel3/anykernel.sh
-          cd AnyKernel3
-          zip -r9 ../Anarchy-guamp-KSU.zip *
+    - name: Package AnyKernel3
+      run: |
+        git clone --depth=1 https://github.com
+        rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
+        cp out/arch/arm64/boot/Image.gz AnyKernel3/
+        [ -f out/arch/arm64/boot/dtb.img ] && cp out/arch/arm64/boot/dtb.img AnyKernel3/
+        [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/
+        sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
+        sed -i 's/block=\/dev\/block\/platform\/omap\/omap_hsmmc.0\/by-name\/boot;/block=auto;/g' AnyKernel3/anykernel.sh
+        sed -i 's/is_slot_device=0;/is_slot_device=1;/g' AnyKernel3/anykernel.sh
+        cd AnyKernel3
+        zip -r9 ../Anarchy-guamp-KSU.zip *
 
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Anarchy-guamp-KSU
-          path: Anarchy-guamp-KSU.zip
+    - name: Upload Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: Anarchy-guamp-KSU
+        path: Anarchy-guamp-KSU.zip

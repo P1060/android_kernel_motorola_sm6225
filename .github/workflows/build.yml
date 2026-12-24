@@ -16,7 +16,7 @@ on:
         type: boolean
         default: true
       mglru:
-        description: "Incluir MGLRU (Multi-Gen LRU)"
+        description: "Incluir MGLRU"
         type: boolean
         default: true
 
@@ -113,8 +113,8 @@ jobs:
     - name: Backport MGLRU
       if: ${{ inputs.mglru }}
       run: |
-        git config user.name builder
-        git config user.email builder@local
+        git config user.name teste
+        git config user.email teste@local
         cat > /tmp/fix_inline.py <<'EOF'
         import re
         p = 'include/linux/mm_inline.h'
@@ -127,7 +127,6 @@ jobs:
             assert n == 1, 'funcao antiga nao encontrada: ' + f
         open(p, 'w').write(antes + m[2] + s[m.end():])
         EOF
-
         cat > /tmp/fix_swap.py <<'EOF'
         import re
         C = r'^<<<<<<< [^\n]*\n(.*?)^\|{7} [^\n]*\n.*?^=======\n.*?^>>>>>>> [^\n]*\n'
@@ -135,23 +134,23 @@ jobs:
         def troca(s, velho, novo):
             assert s.count(velho) == 1, 'trecho nao encontrado: ' + velho
             return s.replace(velho, novo)
+        # swap_state.c: mantem o seu cache de swap (sem shadow)
         p = 'mm/swap_state.c'
         s, n = re.subn(C, lambda m: m[1], ler(p), flags=re.M | re.S)
         assert n == 2
         s = troca(s, '\tvoid *shadow = NULL;\n', '')
         s = troca(s, '\t\t\tSetPageWorkingset(new_page);\n', '\t\t\tif (!lru_gen_enabled())\n\t\t\t\tSetPageWorkingset(new_page);\n')
         open(p, 'w').write(s)
-
+        # vmscan.c: sem shadow para paginas anonimas
         p = 'mm/vmscan.c'
         s, n = re.subn(C, lambda m: m[1], ler(p), flags=re.M | re.S)
         assert n == 1
         s = troca(s, '\t\tif (lru_gen_enabled())\n\t\t\tshadow = lru_gen_eviction(page);\n\t\tmem_cgroup_swapout', '\t\tmem_cgroup_swapout')
         open(p, 'w').write(s)
         EOF
-
         git fetch --depth=800 https://github.com/kisodev/android_kernel_xiaomi_sdm845 HEAD
-        git log FETCH_HEAD --reverse --no-merges -i -E --grep='multi-gen|mglru|lru_gen|hw_pte_young' --format='%H %s' > /tmp/lista_mglru.txt
-        echo "Total de commits MGLRU: $(wc -l < /tmp/lista_mglru.txt)"
+        git log FETCH_HEAD --reverse --no-merges -i -E --grep='multi-gen|mglru|lru_gen|hw_pte_young' --format='%H %s' > lista.txt
+        echo "Total: $(wc -l < lista.txt)"
         N=0
         while read sha titulo; do
           N=$((N+1))
@@ -174,43 +173,37 @@ jobs:
               git add arch/Kconfig
               GIT_EDITOR=true git cherry-pick --continue
             else
-              echo "ERRO NO COMMIT $N: $sha $titulo"
-              git diff --name-only --diff-filter=U
+              echo "PAROU EM $N: $sha $titulo"
+              git diff --name-only --diff-filter=U | tee arquivos.txt
               exit 1
             fi
           fi
-        done < /tmp/lista_mglru.txt
+        done < lista.txt
 
+        # ajustes de compilacao
         python3 - <<'EOF'
+        import glob, re
+        def sub(p, a, b):
+            s = open(p).read()
+            open(p, 'w').write(s.replace(a, b))
+
         p = 'include/linux/mmzone.h'
         s = open(p).read()
-        assert 'struct lru_gen_struct' in s, 'struct lru_gen_struct nao encontrada'
+        assert 'struct lru_gen_struct' in s
         if '#define ANON_AND_FILE' not in s:
             s = s.replace('struct lru_gen_struct', '#ifndef ANON_AND_FILE\n#define ANON_AND_FILE 2\n#endif\n\nstruct lru_gen_struct', 1)
             open(p, 'w').write(s)
-        assert '#define ANON_AND_FILE' in open(p).read(), 'falha ao inserir ANON_AND_FILE'
-        EOF
-
-        python3 - <<'EOF'
-        import glob, re
-
-        funcs = {'add_page_to_lru_list', 'add_page_to_lru_list_tail', 'del_page_from_lru_list'}
 
         def strip_third_arg(text):
-            out = []
-            i = 0
-            n = len(text)
-            count = 0
+            out, i, n, count = [], 0, len(text), 0
             while i < n:
                 m = re.search(r'\b(add_page_to_lru_list_tail|add_page_to_lru_list|del_page_from_lru_list)\s*\(', text[i:])
                 if not m:
                     out.append(text[i:])
                     break
-                open_paren = i + m.end() - 1
-                out.append(text[i:open_paren + 1])
-                depth = 1
-                j = open_paren + 1
-                commas = []
+                ini = i + m.end() - 1
+                out.append(text[i:ini + 1])
+                depth, j, commas = 1, ini + 1, []
                 while j < n and depth > 0:
                     ch = text[j]
                     if ch == '(':
@@ -223,77 +216,54 @@ jobs:
                         commas.append(j)
                     j += 1
                 if depth == 0 and len(commas) == 2:
-                    out.append(text[open_paren + 1:commas[1]])
+                    out.append(text[ini + 1:commas[1]])
                     out.append(')')
                     count += 1
                 else:
-                    out.append(text[open_paren + 1:j + 1])
+                    out.append(text[ini + 1:j + 1])
                 i = j + 1
             return ''.join(out), count
 
-        changed_files = 0
         for path in glob.glob('**/*.c', recursive=True) + glob.glob('**/*.h', recursive=True):
             if path.startswith(('out/', 'clang/', '.git/')):
                 continue
-            with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+            with open(path, encoding='utf-8', errors='ignore') as f:
                 content = f.read()
-            if any(fn in content for fn in funcs):
-                new_content, n = strip_third_arg(content)
-                if n > 0:
-                    with open(path, 'w', encoding='utf-8') as f:
-                        f.write(new_content)
-                    print(f'Atualizado {path}: {n} chamadas')
-                    changed_files += 1
-        print(f'Total de arquivos atualizados: {changed_files}')
+            new, count = strip_third_arg(content)
+            if count:
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(new)
+                print(path, count)
 
-        # 1. mm/swap.c: variavel active nao utilizada
-        swap_p = 'mm/swap.c'
-        swap_s = open(swap_p).read()
-        swap_s = swap_s.replace('\tbool active = PageActive(page);\n', '\tbool active __maybe_unused = PageActive(page);\n')
-        open(swap_p, 'w').write(swap_s)
+        sub('mm/swap.c', '\tbool active = PageActive(page);\n', '\tbool active __maybe_unused = PageActive(page);\n')
 
-        # 2. arch/arm64/include/asm/pgtable.h: usa IS_ENABLED(CONFIG_ARM64_HW_AFDBM) direto
-        pgt_p = 'arch/arm64/include/asm/pgtable.h'
-        pgt_s = open(pgt_p).read()
-        helper = (
-            'static inline bool mglru_cpu_has_hw_af(void)\n'
-            '{\n'
-            '\treturn IS_ENABLED(CONFIG_ARM64_HW_AFDBM);\n'
-            '}\n'
-            '#undef arch_has_hw_pte_young\n'
-            '#define arch_has_hw_pte_young mglru_cpu_has_hw_af\n'
-            '#ifndef cpu_has_hw_af\n'
-            '#define cpu_has_hw_af() mglru_cpu_has_hw_af()\n'
-            '#endif\n'
-        )
-        pgt_s = re.sub(r'^\s*#define\s+arch_has_hw_pte_young\b.*$', helper, pgt_s, flags=re.M)
-        if 'mglru_cpu_has_hw_af' not in pgt_s:
-            pgt_s = re.sub(r'(#endif\s*)$', helper + r'\1', pgt_s)
-        assert 'mglru_cpu_has_hw_af' in pgt_s, 'falha ao inserir mglru_cpu_has_hw_af em pgtable.h'
-        open(pgt_p, 'w').write(pgt_s)
+        p = 'arch/arm64/include/asm/pgtable.h'
+        s = open(p).read()
+        helper = ('static inline bool mglru_cpu_has_hw_af(void)\n{\n\treturn IS_ENABLED(CONFIG_ARM64_HW_AFDBM);\n}\n'
+                  '#undef arch_has_hw_pte_young\n#define arch_has_hw_pte_young mglru_cpu_has_hw_af\n'
+                  '#ifndef cpu_has_hw_af\n#define cpu_has_hw_af() mglru_cpu_has_hw_af()\n#endif\n')
+        s = re.sub(r'^\s*#define\s+arch_has_hw_pte_young\b.*$', helper, s, flags=re.M)
+        if 'mglru_cpu_has_hw_af' not in s:
+            s = re.sub(r'(#endif\s*)$', helper + r'\1', s)
+        assert 'mglru_cpu_has_hw_af' in s
+        open(p, 'w').write(s)
 
-        # 3. include/linux/page-flags.h: define TestClearPageLRU se ausente
-        pf_p = 'include/linux/page-flags.h'
-        pf_s = open(pf_p).read()
-        if 'TestClearPageLRU' not in pf_s:
-            pf_s = pf_s.replace('PAGEFLAG(LRU, lru, PF_HEAD)', 'PAGEFLAG(LRU, lru, PF_HEAD)\n\tTESTCLEARFLAG(LRU, lru, PF_HEAD)', 1)
-            open(pf_p, 'w').write(pf_s)
+        p = 'include/linux/page-flags.h'
+        if 'TestClearPageLRU' not in open(p).read():
+            sub(p, 'PAGEFLAG(LRU, lru, PF_HEAD)', 'PAGEFLAG(LRU, lru, PF_HEAD)\n\tTESTCLEARFLAG(LRU, lru, PF_HEAD)')
 
-        # 4. mm/vmscan.c: corrige variaveis lru nao utilizadas e declaracao C99 apos codigo
-        vm_p = 'mm/vmscan.c'
-        vm_s = open(vm_p).read()
-        vm_s = vm_s.replace('int lru = page_lru(page);', 'int lru __maybe_unused = page_lru(page);')
-        vm_s = vm_s.replace('enum lru_list lru = page_lru_base_type(page);', 'enum lru_list lru __maybe_unused = page_lru_base_type(page);')
-        vm_s = re.sub(
-            r'([ \t]+)pmd_t val = pmd_read_atomic\(pmd \+ i\);\n',
-            r'\1pmd_t val;\n\1val = pmd_read_atomic(pmd + i);\n',
-            vm_s
-        )
-        open(vm_p, 'w').write(vm_s)
+        p = 'mm/vmscan.c'
+        sub(p, 'int lru = page_lru(page);', 'int lru __maybe_unused = page_lru(page);')
+        sub(p, 'enum lru_list lru = page_lru_base_type(page);', 'enum lru_list lru __maybe_unused = page_lru_base_type(page);')
+        s = open(p).read()
+        s = re.sub(r'([ \t]+)pmd_t val = pmd_read_atomic\(pmd \+ i\);\n', r'\1pmd_t val;\n\1val = pmd_read_atomic(pmd + i);\n', s)
+        open(p, 'w').write(s)
         EOF
-
-        # Suprime warnings de declaracao C99 e funcoes static nao usadas em mm/
         grep -q "Wdeclaration-after-statement" mm/Makefile || echo 'ccflags-y += -Wno-declaration-after-statement -Wno-unused-function' >> mm/Makefile
+
+        # aceita os modulos originais do /vendor (touch, audio, wifi)
+        sed -i '/^bad_version:/,/^}/ s/return 0;/return 1;/' kernel/module.c
+        sed -n '/^bad_version:/,/^}/p' kernel/module.c | grep -q 'return 1;'
 
     - name: Configure Kernel
       run: |
@@ -318,25 +288,21 @@ jobs:
           ./scripts/config --file out/.config -e CONFIG_ADRENO_IDLER
         fi
         if [ "${{ inputs.mglru }}" = "true" ]; then
-          ./scripts/config --file out/.config \
-            -e CONFIG_LRU_GEN \
-            -e CONFIG_LRU_GEN_ENABLED \
-            -d CONFIG_LRU_GEN_STATS
+          ./scripts/config --file out/.config -e CONFIG_LRU_GEN -e CONFIG_LRU_GEN_ENABLED
         fi
         if [ "${{ inputs.ksu }}" = "true" ]; then
           ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS
         fi
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
-        grep -E "LZ4KD|TCP_CONG|CONFIG_ZRAM|ZSMALLOC|ZSTD|CONFIG_KSU|ADRENO_IDLER|LRU_GEN" out/.config || true
+        grep -E "LZ4KD|TCP_CONG|CONFIG_ZRAM|ZSMALLOC|ZSTD|CONFIG_KSU|ADRENO_IDLER" out/.config || true
+        if [ "${{ inputs.mglru }}" = "true" ]; then
+          grep -q "CONFIG_LRU_GEN_ENABLED=y" out/.config
+        fi
         if [ "${{ inputs.lz4kd }}" = "true" ]; then
           grep -q "CONFIG_CRYPTO_LZ4KD=y" out/.config
         fi
         if [ "${{ inputs.adreno }}" = "true" ]; then
           grep -q "CONFIG_ADRENO_IDLER=y" out/.config
-        fi
-        if [ "${{ inputs.mglru }}" = "true" ]; then
-          grep -q "CONFIG_LRU_GEN=y" out/.config
-          grep -q "CONFIG_LRU_GEN_ENABLED=y" out/.config
         fi
 
     - name: Compile Kernel
@@ -350,9 +316,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: |
         gh repo clone osm0sis/AnyKernel3 AnyKernel3 -- --depth=1
-        rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/patch AnyKernel3/ramdisk
-        mkdir -p AnyKernel3/modules/vendor/lib/modules
-        find out/modules_out -name "*.ko" -exec cp {} AnyKernel3/modules/vendor/lib/modules/ \;
+        rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
         cp out/arch/arm64/boot/Image.gz AnyKernel3/
         if [ -f out/arch/arm64/boot/dts/vendor/qcom/bengal.dtb ]; then
           cp out/arch/arm64/boot/dts/vendor/qcom/bengal.dtb AnyKernel3/dtb
@@ -365,7 +329,7 @@ jobs:
         kernel.string=Anarchy-guamp-Final
         do.devicecheck=1
         device.name1=guamp
-        do.modules=1
+        do.modules=0
         do.systemless=1
         do.cleanup=1
         do.cleanuponabort=0

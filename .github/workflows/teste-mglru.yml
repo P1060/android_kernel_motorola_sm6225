@@ -5,7 +5,9 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
     - uses: actions/checkout@v4
-    - run: |
+
+    - name: Aplicar MGLRU
+      run: |
         git config user.name teste
         git config user.email teste@local
         git fetch --depth=800 https://github.com/kisodev/android_kernel_xiaomi_sdm845 HEAD
@@ -13,9 +15,24 @@ jobs:
         cat lista.txt
         echo "Total: $(wc -l < lista.txt)"
         while read sha titulo; do
-          if ! git cherry-pick "$sha"; then
+          if ! git -c merge.conflictStyle=diff3 cherry-pick "$sha"; then
             echo "PAROU EM: $sha $titulo"
             git status --short | grep -E '^(U|.U|AA|DD)'
             exit 1
           fi
         done < lista.txt
+
+    - name: Salvar conflito
+      if: always()
+      run: |
+        git diff > conflito.txt
+        cp lista.txt commits.txt
+
+    - name: Enviar arquivos
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: conflito
+        path: |
+          conflito.txt
+          commits.txt

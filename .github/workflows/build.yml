@@ -19,6 +19,10 @@ on:
         description: "Incluir MGLRU (Multi-Gen LRU)"
         type: boolean
         default: true
+      blu_schedutil:
+        description: "Incluir governador blu_schedutil"
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -69,6 +73,7 @@ jobs:
         cp -r $SRC/lib/lz4kd lib/
         rm -rf suki
 
+        # o zram do 4.19 precisa da API crypto_alg
         grep -q "crypto_register_alg" crypto/lz4kd.c
 
         SYMS=$(grep -ohE "CONFIG_[A-Z0-9_]+" lib/lz4kd/Makefile | sed 's/^CONFIG_//' | sort -u)
@@ -109,6 +114,125 @@ jobs:
         open(p, 'w').write(s[:i] + decl + s[i:])
         EOF
 
+    - name: Backport blu_schedutil
+      if: ${{ inputs.blu_schedutil }}
+      run: |
+        python3 - <<'EOF'
+        import re
+
+        src = open('kernel/sched/cpufreq_schedutil.c').read()
+
+        # Adapta o schedutil nativo do kernel 4.19 (Qualcomm WALT/PELT) para blu_schedutil
+        blu = src.replace('sugov_', 'blugov_')
+        blu = blu.replace('cpufreq_schedutil', 'cpufreq_blu_schedutil')
+        blu = blu.replace('"schedutil"', '"blu_schedutil"')
+        blu = blu.replace('CPU_FREQ_GOV_SCHEDUTIL', 'CPU_FREQ_GOV_BLU_SCHEDUTIL')
+        blu = blu.replace('CPU_FREQ_DEFAULT_GOV_SCHEDUTIL', 'CPU_FREQ_DEFAULT_GOV_BLU_SCHEDUTIL')
+
+        # Adiciona tunables hispeed_freq e hispeed_load no struct blugov_tunables
+        blu = re.sub(
+            r'(struct blugov_tunables\s*\{)',
+            r'\1\n\tunsigned int hispeed_load;\n\tunsigned int hispeed_freq;',
+            blu,
+            count=1
+        )
+
+        # Injeta logica hispeed no calculo de proxima frequencia (get_next_freq)
+        blu = re.sub(
+            r'(unsigned int freq = arch_scale_freq_capacity[^;]+;)',
+            r'\1\n\tif (sg_policy->tunables->hispeed_freq && util * 100 >= max * sg_policy->tunables->hispeed_load) {\n\t\tunsigned int hispeed = sg_policy->tunables->hispeed_freq;\n\t\tif (hispeed > policy->max) hispeed = policy->max;\n\t\tif (hispeed < policy->min) hispeed = policy->min;\n\t\tif (freq < hispeed) freq = hispeed;\n\t}',
+            blu,
+            count=1
+        )
+
+        # Atributos sysfs para hispeed_load e hispeed_freq
+        hispeed_attrs = '''
+        static ssize_t hispeed_load_show(struct gov_attr_set *attr_set, char *buf)
+        {
+        	struct blugov_tunables *tunables = to_blugov_tunables(attr_set);
+        	return sprintf(buf, "%u\n", tunables->hispeed_load);
+        }
+
+        static ssize_t hispeed_load_store(struct gov_attr_set *attr_set, const char *buf, size_t count)
+        {
+        	struct blugov_tunables *tunables = to_blugov_tunables(attr_set);
+        	unsigned int val;
+        	if (kstrtouint(buf, 10, &val) || val > 100)
+        		return -EINVAL;
+        	tunables->hispeed_load = val;
+        	return count;
+        }
+
+        static ssize_t hispeed_freq_show(struct gov_attr_set *attr_set, char *buf)
+        {
+        	struct blugov_tunables *tunables = to_blugov_tunables(attr_set);
+        	return sprintf(buf, "%u\n", tunables->hispeed_freq);
+        }
+
+        static ssize_t hispeed_freq_store(struct gov_attr_set *attr_set, const char *buf, size_t count)
+        {
+        	struct blugov_tunables *tunables = to_blugov_tunables(attr_set);
+        	unsigned int val;
+        	if (kstrtouint(buf, 10, &val))
+        		return -EINVAL;
+        	tunables->hispeed_freq = val;
+        	return count;
+        }
+
+        static struct governor_attr hispeed_load = __ATTR_RW(hispeed_load);
+        static struct governor_attr hispeed_freq = __ATTR_RW(hispeed_freq);
+        '''
+
+        blu = re.sub(
+            r'(static struct attribute \*blugov_attributes\[\]\s*=\s*\{)',
+            hispeed_attrs + r'\n\1\n\t&hispeed_load.attr,\n\t&hispeed_freq.attr,',
+            blu,
+            count=1
+        )
+
+        # Inicializa hispeed_load = 90 e hispeed_freq = policy->max no init
+        blu = re.sub(
+            r'(tunables->rate_limit_us\s*=[^;]+;)',
+            r'\1\n\ttunables->hispeed_load = 90;\n\ttunables->hispeed_freq = policy->max;',
+            blu,
+            count=1
+        )
+
+        open('kernel/sched/cpufreq_blu_schedutil.c', 'w').write(blu)
+        assert 'hispeed_freq' in open('kernel/sched/cpufreq_blu_schedutil.c').read()
+
+        # Registra no kernel/sched/Makefile
+        mk = open('kernel/sched/Makefile').read()
+        if 'cpufreq_blu_schedutil.o' not in mk:
+            mk += '\nobj-$(CONFIG_CPU_FREQ_GOV_BLU_SCHEDUTIL) += cpufreq_blu_schedutil.o\n'
+            open('kernel/sched/Makefile', 'w').write(mk)
+
+        # Registra no drivers/cpufreq/Kconfig
+        kc = open('drivers/cpufreq/Kconfig').read()
+        if 'CPU_FREQ_GOV_BLU_SCHEDUTIL' not in kc:
+            kc += '''
+        config CPU_FREQ_GOV_BLU_SCHEDUTIL
+        	bool "'blu_schedutil' cpufreq policy governor"
+        	depends on CPU_FREQ && SMP
+        	select CPU_FREQ_GOV_ATTR_SET
+        	select IRQ_WORK
+        	help
+        	  'blu_schedutil' - A modified schedutil governor with hispeed support.
+        '''
+            open('drivers/cpufreq/Kconfig', 'w').write(kc)
+
+        # Declara extern no include/linux/cpufreq.h
+        hf = open('include/linux/cpufreq.h').read()
+        if 'cpufreq_blu_schedutil' not in hf:
+            hf = re.sub(
+                r'(extern struct cpufreq_governor cpufreq_gov_schedutil;)',
+                r'\1\n#ifdef CONFIG_CPU_FREQ_GOV_BLU_SCHEDUTIL\nextern struct cpufreq_governor cpufreq_gov_blu_schedutil;\n#endif',
+                hf,
+                count=1
+            )
+            open('include/linux/cpufreq.h', 'w').write(hf)
+        EOF
+
     - name: Backport MGLRU
       if: ${{ inputs.mglru }}
       run: |
@@ -118,18 +242,34 @@ jobs:
         import re
         p = 'include/linux/mm_inline.h'
         s = open(p).read()
-        m = re.search(r'^<<<<<<< [^\n]*\n(.*?)^\|{7} [^\n]*\n.*?^=======\n(.*?)^>>>>>>> [^\n]*\n', s, re.M | re.S)
+        m = re.search(r'^<<<<<<< [^
+]*
+(.*?)^\|{7} [^
+]*
+.*?^=======
+(.*?)^>>>>>>> [^
+]*
+', s, re.M | re.S)
         assert m and not m[1].strip(), 'conflito diferente do esperado'
         antes = s[:m.start()]
         for f in ('add_page_to_lru_list', 'add_page_to_lru_list_tail', 'del_page_from_lru_list'):
-            antes, n = re.subn(r'^static __always_inline void ' + f + r'\(struct page \*page,.*?^}\n\n?', '', antes, flags=re.M | re.S)
+            antes, n = re.subn(r'^static __always_inline void ' + f + r'\(struct page \*page,.*?^}
+
+?', '', antes, flags=re.M | re.S)
             assert n == 1, 'funcao antiga nao encontrada: ' + f
         open(p, 'w').write(antes + m[2] + s[m.end():])
         EOF
 
         cat > /tmp/fix_swap.py <<'EOF'
         import re
-        C = r'^<<<<<<< [^\n]*\n(.*?)^\|{7} [^\n]*\n.*?^=======\n.*?^>>>>>>> [^\n]*\n'
+        C = r'^<<<<<<< [^
+]*
+(.*?)^\|{7} [^
+]*
+.*?^=======
+.*?^>>>>>>> [^
+]*
+'
         def ler(p): return open(p).read()
         def troca(s, velho, novo):
             assert s.count(velho) == 1, 'trecho nao encontrado: ' + velho
@@ -137,14 +277,20 @@ jobs:
         p = 'mm/swap_state.c'
         s, n = re.subn(C, lambda m: m[1], ler(p), flags=re.M | re.S)
         assert n == 2
-        s = troca(s, '\tvoid *shadow = NULL;\n', '')
-        s = troca(s, '\t\t\tSetPageWorkingset(new_page);\n', '\t\t\tif (!lru_gen_enabled())\n\t\t\t\tSetPageWorkingset(new_page);\n')
+        s = troca(s, '	void *shadow = NULL;
+', '')
+        s = troca(s, '			SetPageWorkingset(new_page);
+', '			if (!lru_gen_enabled())
+				SetPageWorkingset(new_page);
+')
         open(p, 'w').write(s)
 
         p = 'mm/vmscan.c'
         s, n = re.subn(C, lambda m: m[1], ler(p), flags=re.M | re.S)
         assert n == 1
-        s = troca(s, '\t\tif (lru_gen_enabled())\n\t\t\tshadow = lru_gen_eviction(page);\n\t\tmem_cgroup_swapout', '\t\tmem_cgroup_swapout')
+        s = troca(s, '		if (lru_gen_enabled())
+			shadow = lru_gen_eviction(page);
+		mem_cgroup_swapout', '		mem_cgroup_swapout')
         open(p, 'w').write(s)
         EOF
 
@@ -160,7 +306,8 @@ jobs:
               python3 /tmp/fix_inline.py
               git add include/linux/mm_inline.h
               GIT_EDITOR=true git cherry-pick --continue
-            elif [[ $sha == 3b210b86* && "$(git diff --name-only --diff-filter=U | tr '\n' ' ')" == "mm/swap_state.c mm/vmscan.c " ]]; then
+            elif [[ $sha == 3b210b86* && "$(git diff --name-only --diff-filter=U | tr '
+' ' ')" == "mm/swap_state.c mm/vmscan.c " ]]; then
               python3 /tmp/fix_swap.py
               git add mm/swap_state.c mm/vmscan.c
               GIT_EDITOR=true git cherry-pick --continue
@@ -182,40 +329,32 @@ jobs:
 
         python3 - <<'EOF'
         import glob, re
+
         def sub(p, a, b):
             s = open(p).read()
             open(p, 'w').write(s.replace(a, b))
 
         p = 'include/linux/mmzone.h'
         s = open(p).read()
-        assert 'struct lru_gen_struct' in s
+        assert 'struct lru_gen_struct' in s, 'struct lru_gen_struct nao encontrada'
         if '#define ANON_AND_FILE' not in s:
-            s = s.replace('struct lru_gen_struct', '#ifndef ANON_AND_FILE\n#define ANON_AND_FILE 2\n#endif\n\nstruct lru_gen_struct', 1)
-            open(p, 'w').write(s)
+            s = s.replace('struct lru_gen_struct', '#ifndef ANON_AND_FILE
+#define ANON_AND_FILE 2
+#endif
 
-        # Insere TestClearPageLRU DENTRO do bloco #ifndef __GENERATING_BOUNDS_H (logo apos PAGEFLAG(LRU, ...))
-        pf_p = 'include/linux/page-flags.h'
-        pf_s = open(pf_p).read()
-        if 'TestClearPageLRU' not in pf_s:
-            pf_s, n_pf = re.subn(
-                r'(PAGEFLAG\(LRU,\s*lru,\s*[^)]+\))',
-                r'\1\n\tTESTCLEARFLAG(LRU, lru, PF_HEAD)',
-                pf_s,
-                count=1
-            )
-            assert n_pf == 1, 'PAGEFLAG(LRU, ...) nao encontrado em page-flags.h'
-            open(pf_p, 'w').write(pf_s)
+struct lru_gen_struct', 1)
+            open(p, 'w').write(s)
 
         def strip_third_arg(text):
             out, i, n, count = [], 0, len(text), 0
             while i < n:
-                m = re.search(r'\b(add_page_to_lru_list_tail|add_page_to_lru_list|del_page_from_lru_list)\s*\(', text[i:])
+                m = re.search(r'(add_page_to_lru_list_tail|add_page_to_lru_list|del_page_from_lru_list)\s*\(', text[i:])
                 if not m:
                     out.append(text[i:])
                     break
-                ini = i + m.end() - 1
-                out.append(text[i:ini + 1])
-                depth, j, commas = 1, ini + 1, []
+                open_paren = i + m.end() - 1
+                out.append(text[i:open_paren + 1])
+                depth, j, commas = 1, open_paren + 1, []
                 while j < n and depth > 0:
                     ch = text[j]
                     if ch == '(':
@@ -228,46 +367,80 @@ jobs:
                         commas.append(j)
                     j += 1
                 if depth == 0 and len(commas) == 2:
-                    out.append(text[ini + 1:commas[1]])
+                    out.append(text[open_paren + 1:commas[1]])
                     out.append(')')
                     count += 1
                 else:
-                    out.append(text[ini + 1:j + 1])
+                    out.append(text[open_paren + 1:j + 1])
                 i = j + 1
             return ''.join(out), count
 
         for path in glob.glob('**/*.c', recursive=True) + glob.glob('**/*.h', recursive=True):
             if path.startswith(('out/', 'clang/', '.git/')):
                 continue
-            with open(path, encoding='utf-8', errors='ignore') as f:
+            with open(path, 'r', encoding='utf-8', errors='ignore') as f:
                 content = f.read()
-            new, count = strip_third_arg(content)
-            if count:
+            new_content, n = strip_third_arg(content)
+            if n > 0:
                 with open(path, 'w', encoding='utf-8') as f:
-                    f.write(new)
-                print(path, count)
+                    f.write(new_content)
 
-        sub('mm/swap.c', '\tbool active = PageActive(page);\n', '\tbool active __maybe_unused = PageActive(page);\n')
+        sub('mm/swap.c', '	bool active = PageActive(page);
+', '	bool active __maybe_unused = PageActive(page);
+')
 
-        p = 'arch/arm64/include/asm/pgtable.h'
-        s = open(p).read()
-        helper = ('static inline bool mglru_cpu_has_hw_af(void)\n{\n\treturn IS_ENABLED(CONFIG_ARM64_HW_AFDBM);\n}\n'
-                  '#undef arch_has_hw_pte_young\n#define arch_has_hw_pte_young mglru_cpu_has_hw_af\n'
-                  '#ifndef cpu_has_hw_af\n#define cpu_has_hw_af() mglru_cpu_has_hw_af()\n#endif\n')
-        s = re.sub(r'^\s*#define\s+arch_has_hw_pte_young\b.*$', helper, s, flags=re.M)
-        if 'mglru_cpu_has_hw_af' not in s:
-            idx = s.rfind('#endif')
-            s = s[:idx] + '\n' + helper + '\n' + s[idx:]
-        assert 'mglru_cpu_has_hw_af' in s
-        open(p, 'w').write(s)
+        pgt_p = 'arch/arm64/include/asm/pgtable.h'
+        pgt_s = open(pgt_p).read()
+        helper = '''static inline bool mglru_cpu_has_hw_af(void)
+        {
+        	return IS_ENABLED(CONFIG_ARM64_HW_AFDBM);
+        }
+        #undef arch_has_hw_pte_young
+        #define arch_has_hw_pte_young mglru_cpu_has_hw_af
+        #ifndef cpu_has_hw_af
+        #define cpu_has_hw_af() mglru_cpu_has_hw_af()
+        #endif
+        '''
+        pgt_s = re.sub(r'^\s*#define\s+arch_has_hw_pte_young.*$', helper, pgt_s, flags=re.M)
+        if 'mglru_cpu_has_hw_af' not in pgt_s:
+            pgt_s = re.sub(r'(#endif\s*)$', helper + r'', pgt_s)
+        assert 'mglru_cpu_has_hw_af' in pgt_s
+        open(pgt_p, 'w').write(pgt_s)
 
-        p = 'mm/vmscan.c'
-        sub(p, 'int lru = page_lru(page);', 'int lru __maybe_unused = page_lru(page);')
-        sub(p, 'enum lru_list lru = page_lru_base_type(page);', 'enum lru_list lru __maybe_unused = page_lru_base_type(page);')
-        s = open(p).read()
-        s = re.sub(r'([ \t]+)pmd_t val = pmd_read_atomic\(pmd \+ i\);\n', r'\1pmd_t val;\n\1val = pmd_read_atomic(pmd + i);\n', s)
-        open(p, 'w').write(s)
+        pf_p = 'include/linux/page-flags.h'
+        pf_s = open(pf_p).read()
+        if 'TestClearPageLRU' not in pf_s:
+            pf_s, n_pf = re.subn(
+                r'(PAGEFLAG\(LRU,\s*lru,\s*[A-Z0-9_]+\))',
+                r'
+	TESTCLEARFLAG(LRU, lru, PF_HEAD)',
+                pf_s,
+                count=1
+            )
+            assert n_pf == 1, 'PAGEFLAG(LRU) nao encontrado em page-flags.h'
+            open(pf_p, 'w').write(pf_s)
+
+        vm_p = 'mm/vmscan.c'
+        sub(vm_p, 'int lru = page_lru(page);', 'int lru __maybe_unused = page_lru(page);')
+        sub(vm_p, 'enum lru_list lru = page_lru_base_type(page);', 'enum lru_list lru __maybe_unused = page_lru_base_type(page);')
+        vm_s = open(vm_p).read()
+        vm_s = re.sub(
+            r'([ 	]+)pmd_t val = pmd_read_atomic\(pmd \+ i\);
+',
+            r'pmd_t val;
+val = pmd_read_atomic(pmd + i);
+',
+            vm_s
+        )
+        # Define min_ttl_ms padrao de 1000ms direto no kernel para quem instalar o zip
+        vm_s = re.sub(
+            r'(unsigned long lru_gen_min_ttl\s*=\s*)0(\s*;)',
+            r'msecs_to_jiffies(1000)',
+            vm_s
+        )
+        open(vm_p, 'w').write(vm_s)
         EOF
+
         grep -q "Wdeclaration-after-statement" mm/Makefile || echo 'ccflags-y += -Wno-declaration-after-statement -Wno-unused-function' >> mm/Makefile
 
         # Aceita os modulos originais do /vendor (touch, audio, wifi)
@@ -279,40 +452,36 @@ jobs:
         export PATH="$PWD/clang/bin:$PATH"
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 vendor/bengal-perf_defconfig
         ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/ext_config/moto-bengal.config arch/arm64/configs/vendor/ext_config/guamp-default.config
-        ./scripts/config --file out/.config \
-          -e CONFIG_TCP_CONG_ADVANCED \
-          -e CONFIG_TCP_CONG_BBR \
-          -e CONFIG_DEFAULT_BBR \
-          -d CONFIG_DEFAULT_CUBIC \
-          --set-str CONFIG_DEFAULT_TCP_CONG "bbr" \
-          -e CONFIG_NET_SCH_FQ \
-          -e CONFIG_ZSMALLOC \
-          -e CONFIG_ZRAM \
-          -e CONFIG_CRYPTO_LZ4 \
-          -e CONFIG_CRYPTO_ZSTD
+        ./scripts/config --file out/.config           -e CONFIG_TCP_CONG_ADVANCED           -e CONFIG_TCP_CONG_BBR           -e CONFIG_DEFAULT_BBR           -d CONFIG_DEFAULT_CUBIC           --set-str CONFIG_DEFAULT_TCP_CONG "bbr"           -e CONFIG_NET_SCH_FQ           -e CONFIG_ZSMALLOC           -e CONFIG_ZRAM           -e CONFIG_CRYPTO_LZ4           -e CONFIG_CRYPTO_ZSTD
         if [ "${{ inputs.lz4kd }}" = "true" ]; then
           ./scripts/config --file out/.config -e CONFIG_CRYPTO_LZ4KD
         fi
         if [ "${{ inputs.adreno }}" = "true" ]; then
           ./scripts/config --file out/.config -e CONFIG_ADRENO_IDLER
         fi
+        if [ "${{ inputs.blu_schedutil }}" = "true" ]; then
+          ./scripts/config --file out/.config -e CONFIG_CPU_FREQ_GOV_BLU_SCHEDUTIL
+        fi
         if [ "${{ inputs.mglru }}" = "true" ]; then
-          ./scripts/config --file out/.config -e CONFIG_LRU_GEN -e CONFIG_LRU_GEN_ENABLED -d CONFIG_LRU_GEN_STATS
+          ./scripts/config --file out/.config             -e CONFIG_LRU_GEN             -e CONFIG_LRU_GEN_ENABLED             -d CONFIG_LRU_GEN_STATS
         fi
         if [ "${{ inputs.ksu }}" = "true" ]; then
           ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS
         fi
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
-        grep -E "LZ4KD|TCP_CONG|CONFIG_ZRAM|ZSMALLOC|ZSTD|CONFIG_KSU|ADRENO_IDLER|LRU_GEN" out/.config || true
-        if [ "${{ inputs.mglru }}" = "true" ]; then
-          grep -q "CONFIG_LRU_GEN=y" out/.config
-          grep -q "CONFIG_LRU_GEN_ENABLED=y" out/.config
-        fi
+        grep -E "LZ4KD|TCP_CONG|CONFIG_ZRAM|ZSMALLOC|ZSTD|CONFIG_KSU|ADRENO_IDLER|LRU_GEN|BLU_SCHEDUTIL" out/.config || true
         if [ "${{ inputs.lz4kd }}" = "true" ]; then
           grep -q "CONFIG_CRYPTO_LZ4KD=y" out/.config
         fi
         if [ "${{ inputs.adreno }}" = "true" ]; then
           grep -q "CONFIG_ADRENO_IDLER=y" out/.config
+        fi
+        if [ "${{ inputs.blu_schedutil }}" = "true" ]; then
+          grep -q "CONFIG_CPU_FREQ_GOV_BLU_SCHEDUTIL=y" out/.config
+        fi
+        if [ "${{ inputs.mglru }}" = "true" ]; then
+          grep -q "CONFIG_LRU_GEN=y" out/.config
+          grep -q "CONFIG_LRU_GEN_ENABLED=y" out/.config
         fi
 
     - name: Compile Kernel

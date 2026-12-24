@@ -195,10 +195,18 @@ jobs:
             s = s.replace('struct lru_gen_struct', '#ifndef ANON_AND_FILE\n#define ANON_AND_FILE 2\n#endif\n\nstruct lru_gen_struct', 1)
             open(p, 'w').write(s)
 
+        # Define TestClearPageLRU em include/linux/page-flags.h (suporta qualquer politica de flag)
         pf_p = 'include/linux/page-flags.h'
         pf_s = open(pf_p).read()
         if 'TestClearPageLRU' not in pf_s:
-            pf_s = pf_s.replace('PAGEFLAG(LRU, lru, PF_HEAD)', 'PAGEFLAG(LRU, lru, PF_HEAD)\n\tTESTCLEARFLAG(LRU, lru, PF_HEAD)', 1)
+            pf_s, n_pf = re.subn(
+                r'(PAGEFLAG\(LRU,\s*lru,\s*[A-Z0-9_]+\))',
+                r'\1\n\tTESTCLEARFLAG(LRU, lru, PF_HEAD)',
+                pf_s,
+                count=1
+            )
+            if n_pf == 0:
+                pf_s = pf_s.replace('#endif', 'TESTCLEARFLAG(LRU, lru, PF_HEAD)\n#endif', 1)
             open(pf_p, 'w').write(pf_s)
         assert 'TestClearPageLRU' in open(pf_p).read(), 'TestClearPageLRU nao foi inserido'
 

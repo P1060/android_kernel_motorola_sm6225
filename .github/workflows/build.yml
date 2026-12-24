@@ -181,6 +181,10 @@ jobs:
           fi
         done < /tmp/lista_mglru.txt
 
+        if ! grep -q "ANON_AND_FILE" include/linux/mmzone.h; then
+          sed -i '/struct lru_gen_struct {/i #ifndef ANON_AND_FILE\n#define ANON_AND_FILE 2\n#endif\n' include/linux/mmzone.h
+        fi
+
     - name: Configure Kernel
       run: |
         export PATH="$PWD/clang/bin:$PATH"

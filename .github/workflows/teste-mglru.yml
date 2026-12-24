@@ -10,29 +10,52 @@ jobs:
       run: |
         git config user.name teste
         git config user.email teste@local
+        BASE=$(git rev-parse HEAD)
+        cat > /tmp/fix_inline.py <<'EOF'
+        import re
+        p = 'include/linux/mm_inline.h'
+        s = open(p).read()
+        m = re.search(r'^<<<<<<< [^\n]*\n(.*?)^\|{7} [^\n]*\n.*?^=======\n(.*?)^>>>>>>> [^\n]*\n', s, re.M | re.S)
+        assert m and not m[1].strip(), 'conflito diferente do esperado'
+        antes = s[:m.start()]
+        for f in ('add_page_to_lru_list', 'add_page_to_lru_list_tail', 'del_page_from_lru_list'):
+            antes, n = re.subn(r'^static __always_inline void ' + f + r'\(struct page \*page,.*?^}\n\n?', '', antes, flags=re.M | re.S)
+            assert n == 1, 'funcao antiga nao encontrada: ' + f
+        open(p, 'w').write(antes + m[2] + s[m.end():])
+        EOF
         git fetch --depth=800 https://github.com/kisodev/android_kernel_xiaomi_sdm845 HEAD
         git log FETCH_HEAD --reverse --no-merges -i -E --grep='multi-gen|mglru|lru_gen|hw_pte_young' --format='%H %s' > lista.txt
-        cat lista.txt
         echo "Total: $(wc -l < lista.txt)"
+        N=0
         while read sha titulo; do
+          N=$((N+1))
+          echo "== $N: $titulo"
           if ! git -c merge.conflictStyle=diff3 cherry-pick "$sha"; then
-            echo "PAROU EM: $sha $titulo"
-            git status --short | grep -E '^(U|.U|AA|DD)'
-            exit 1
+            if [[ $sha == b3dd3b01* && "$(git diff --name-only --diff-filter=U)" == "include/linux/mm_inline.h" ]]; then
+              python3 /tmp/fix_inline.py
+              git add include/linux/mm_inline.h
+              GIT_EDITOR=true git cherry-pick --continue
+            else
+              echo "PAROU EM $N: $sha $titulo"
+              git diff --name-only --diff-filter=U | tee arquivos.txt
+              exit 1
+            fi
           fi
         done < lista.txt
+        git diff "$BASE" HEAD > mglru.patch
 
-    - name: Salvar conflito
+    - name: Salvar resultado
       if: always()
       run: |
-        git diff > conflito.txt
-        cp lista.txt commits.txt
+        mkdir -p saida
+        git diff > saida/conflito.txt
+        cp lista.txt saida/commits.txt
+        [ -f mglru.patch ] && cp mglru.patch saida/ || true
+        [ -f arquivos.txt ] && xargs -I{} cp --parents {} saida/ < arquivos.txt || true
 
     - name: Enviar arquivos
       if: always()
       uses: actions/upload-artifact@v4
       with:
         name: conflito
-        path: |
-          conflito.txt
-          commits.txt
+        path: saida

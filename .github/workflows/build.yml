@@ -181,9 +181,19 @@ jobs:
           fi
         done < /tmp/lista_mglru.txt
 
-        if ! grep -q "ANON_AND_FILE" include/linux/mmzone.h; then
-          sed -i '/struct lru_gen_struct {/i #ifndef ANON_AND_FILE\n#define ANON_AND_FILE 2\n#endif\n' include/linux/mmzone.h
-        fi
+        python3 - <<'EOF'
+        p = 'include/linux/mmzone.h'
+        s = open(p).read()
+        assert 'struct lru_gen_struct' in s, 'struct lru_gen_struct nao encontrada'
+        if '#define ANON_AND_FILE' not in s:
+            s = s.replace('struct lru_gen_struct', '#ifndef ANON_AND_FILE
+#define ANON_AND_FILE 2
+#endif
+
+struct lru_gen_struct', 1)
+            open(p, 'w').write(s)
+        assert '#define ANON_AND_FILE' in open(p).read(), 'falha ao inserir ANON_AND_FILE'
+        EOF
 
     - name: Configure Kernel
       run: |

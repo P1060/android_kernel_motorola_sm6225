@@ -180,7 +180,6 @@ jobs:
           fi
         done < /tmp/lista_mglru.txt
 
-        # Ajustes exatos da v13 + bypass do /vendor
         python3 - <<'EOF'
         import glob, re
         def sub(p, a, b):
@@ -194,13 +193,17 @@ jobs:
             s = s.replace('struct lru_gen_struct', '#ifndef ANON_AND_FILE\n#define ANON_AND_FILE 2\n#endif\n\nstruct lru_gen_struct', 1)
             open(p, 'w').write(s)
 
-        # Garante TestClearPageLRU antes do #endif final de include/linux/page-flags.h
+        # Insere TestClearPageLRU DENTRO do bloco #ifndef __GENERATING_BOUNDS_H (logo apos PAGEFLAG(LRU, ...))
         pf_p = 'include/linux/page-flags.h'
         pf_s = open(pf_p).read()
         if 'TestClearPageLRU' not in pf_s:
-            idx = pf_s.rfind('#endif')
-            assert idx != -1, '#endif final nao encontrado em page-flags.h'
-            pf_s = pf_s[:idx] + '\nTESTCLEARFLAG(LRU, lru, PF_HEAD)\n\n' + pf_s[idx:]
+            pf_s, n_pf = re.subn(
+                r'(PAGEFLAG\(LRU,\s*lru,\s*[^)]+\))',
+                r'\1\n\tTESTCLEARFLAG(LRU, lru, PF_HEAD)',
+                pf_s,
+                count=1
+            )
+            assert n_pf == 1, 'PAGEFLAG(LRU, ...) nao encontrado em page-flags.h'
             open(pf_p, 'w').write(pf_s)
 
         def strip_third_arg(text):

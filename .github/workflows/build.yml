@@ -350,7 +350,9 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: |
         gh repo clone osm0sis/AnyKernel3 AnyKernel3 -- --depth=1
-        rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
+        rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/patch AnyKernel3/ramdisk
+        mkdir -p AnyKernel3/modules/vendor/lib/modules
+        find out/modules_out -name "*.ko" -exec cp {} AnyKernel3/modules/vendor/lib/modules/ \;
         cp out/arch/arm64/boot/Image.gz AnyKernel3/
         if [ -f out/arch/arm64/boot/dts/vendor/qcom/bengal.dtb ]; then
           cp out/arch/arm64/boot/dts/vendor/qcom/bengal.dtb AnyKernel3/dtb
@@ -363,7 +365,7 @@ jobs:
         kernel.string=Anarchy-guamp-Final
         do.devicecheck=1
         device.name1=guamp
-        do.modules=0
+        do.modules=1
         do.systemless=1
         do.cleanup=1
         do.cleanuponabort=0

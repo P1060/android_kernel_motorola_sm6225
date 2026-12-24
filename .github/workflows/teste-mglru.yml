@@ -1,0 +1,21 @@
+name: Teste MGLRU
+on: workflow_dispatch
+jobs:
+  teste:
+    runs-on: ubuntu-22.04
+    steps:
+    - uses: actions/checkout@v4
+    - run: |
+        git config user.name teste
+        git config user.email teste@local
+        git fetch --depth=800 https://github.com/kisodev/android_kernel_xiaomi_sdm845 HEAD
+        git log FETCH_HEAD --reverse --no-merges -i -E --grep='multi-gen|mglru|lru_gen|hw_pte_young' --format='%H %s' > lista.txt
+        cat lista.txt
+        echo "Total: $(wc -l < lista.txt)"
+        while read sha titulo; do
+          if ! git cherry-pick "$sha"; then
+            echo "PAROU EM: $sha $titulo"
+            git status --short | grep -E '^(U|.U|AA|DD)'
+            exit 1
+          fi
+        done < lista.txt

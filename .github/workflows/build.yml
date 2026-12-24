@@ -180,6 +180,7 @@ jobs:
           fi
         done < /tmp/lista_mglru.txt
 
+        # Ajustes exatos da v13 + bypass do /vendor
         python3 - <<'EOF'
         import glob, re
         def sub(p, a, b):
@@ -193,19 +194,14 @@ jobs:
             s = s.replace('struct lru_gen_struct', '#ifndef ANON_AND_FILE\n#define ANON_AND_FILE 2\n#endif\n\nstruct lru_gen_struct', 1)
             open(p, 'w').write(s)
 
+        # Garante TestClearPageLRU antes do #endif final de include/linux/page-flags.h
         pf_p = 'include/linux/page-flags.h'
         pf_s = open(pf_p).read()
         if 'TestClearPageLRU' not in pf_s:
-            pf_s, n_pf = re.subn(
-                r'(PAGEFLAG\(LRU,\s*lru,\s*[A-Z0-9_]+\))',
-                r'\1\n\tTESTCLEARFLAG(LRU, lru, PF_HEAD)',
-                pf_s,
-                count=1
-            )
-            if n_pf == 0:
-                pf_s = pf_s.replace('#endif', 'TESTCLEARFLAG(LRU, lru, PF_HEAD)\n#endif', 1)
+            idx = pf_s.rfind('#endif')
+            assert idx != -1, '#endif final nao encontrado em page-flags.h'
+            pf_s = pf_s[:idx] + '\nTESTCLEARFLAG(LRU, lru, PF_HEAD)\n\n' + pf_s[idx:]
             open(pf_p, 'w').write(pf_s)
-        assert 'TestClearPageLRU' in open(pf_p).read(), 'TestClearPageLRU nao foi inserido'
 
         def strip_third_arg(text):
             out, i, n, count = [], 0, len(text), 0
@@ -257,7 +253,8 @@ jobs:
                   '#ifndef cpu_has_hw_af\n#define cpu_has_hw_af() mglru_cpu_has_hw_af()\n#endif\n')
         s = re.sub(r'^\s*#define\s+arch_has_hw_pte_young\b.*$', helper, s, flags=re.M)
         if 'mglru_cpu_has_hw_af' not in s:
-            s = re.sub(r'(#endif\s*)$', helper + r'\1', s)
+            idx = s.rfind('#endif')
+            s = s[:idx] + '\n' + helper + '\n' + s[idx:]
         assert 'mglru_cpu_has_hw_af' in s
         open(p, 'w').write(s)
 
@@ -270,7 +267,7 @@ jobs:
         EOF
         grep -q "Wdeclaration-after-statement" mm/Makefile || echo 'ccflags-y += -Wno-declaration-after-statement -Wno-unused-function' >> mm/Makefile
 
-        # Aceita os modulos originais do /vendor (touch, audio, wifi) sem quebrar CRC
+        # Aceita os modulos originais do /vendor (touch, audio, wifi)
         sed -i '/^bad_version:/,/^}/ s/return 0;/return 1;/' kernel/module.c
         sed -n '/^bad_version:/,/^}/p' kernel/module.c | grep -q 'return 1;'
 
@@ -318,28 +315,8 @@ jobs:
     - name: Compile Kernel
       run: |
         export PATH="$PWD/clang/bin:$PATH"
-        set -o pipefail
-        make -k -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS="-mtune=cortex-a53" 2>&1 | tee build.log
+        make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS="-mtune=cortex-a53"
         find out/arch/arm64/boot -name "*.dtb*"
-
-    - name: Salvar erros
-      if: failure()
-      run: |
-        {
-          echo "=== ERROS DE COMPILACAO (CLANG) ==="
-          grep -A4 -E "error:|Error [0-9]|undefined reference" build.log || echo "Nenhum erro no build.log"
-          echo ""
-          echo "=== ULTIMAS 40 LINHAS DO BUILD.LOG ==="
-          tail -n 40 build.log || echo "build.log nao encontrado"
-        } > erros.txt
-
-    - name: Enviar erros
-      if: failure()
-      uses: actions/upload-artifact@v4
-      with:
-        name: erros
-        path: erros.txt
-        if-no-files-found: ignore
 
     - name: Package AnyKernel3
       env:

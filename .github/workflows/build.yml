@@ -292,8 +292,8 @@ jobs:
         open(vm_p, 'w').write(vm_s)
         EOF
 
-        # Desativa -Wdeclaration-after-statement em mm/ para compatibilidade C99 do MGLRU
-        grep -q "Wdeclaration-after-statement" mm/Makefile || echo 'ccflags-y += -Wno-declaration-after-statement' >> mm/Makefile
+        # Suprime warnings de declaracao C99 e funcoes static nao usadas em mm/
+        grep -q "Wdeclaration-after-statement" mm/Makefile || echo 'ccflags-y += -Wno-declaration-after-statement -Wno-unused-function' >> mm/Makefile
 
     - name: Configure Kernel
       run: |

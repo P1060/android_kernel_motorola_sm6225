@@ -191,6 +191,29 @@ jobs:
         assert '#define ANON_AND_FILE' in open(p).read(), 'falha ao inserir ANON_AND_FILE'
         EOF
 
+        python3 - <<'EOF'
+        import glob, re
+
+        # Adapta chamadas antigas de 3 argumentos (page, lruvec, lru) -> 2 argumentos (page, lruvec)
+        # nas funcoes add_page_to_lru_list, add_page_to_lru_list_tail e del_page_from_lru_list
+        funcs = ('add_page_to_lru_list', 'add_page_to_lru_list_tail', 'del_page_from_lru_list')
+        pat = re.compile(r'\b(' + '|'.join(funcs) + r')\s*\(([^;{}()]+),([^;{}()]+),([^;{}()]+)\)')
+
+        changed_files = 0
+        for path in glob.glob('**/*.c', recursive=True) + glob.glob('**/*.h', recursive=True):
+            if path.startswith(('out/', 'clang/', '.git/')):
+                continue
+            with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+                content = f.read()
+            new_content, n = pat.subn(r'\1(\2,\3)', content)
+            if n > 0:
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(new_content)
+                print(f'Atualizado {path}: {n} chamadas')
+                changed_files += 1
+        print(f'Total de arquivos atualizados para nova assinatura LRU: {changed_files}')
+        EOF
+
     - name: Configure Kernel
       run: |
         export PATH="$PWD/clang/bin:$PATH"

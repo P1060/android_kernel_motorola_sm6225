@@ -252,24 +252,24 @@ jobs:
         swap_s = swap_s.replace('\tbool active = PageActive(page);\n', '\tbool active __maybe_unused = PageActive(page);\n')
         open(swap_p, 'w').write(swap_s)
 
-        # 2. arch/arm64/include/asm/pgtable.h: define fallback seguro para cpu_has_hw_af()
+        # 2. arch/arm64/include/asm/pgtable.h: corrige macro arch_has_hw_pte_young usando regex para espacos/tabs
         pgt_p = 'arch/arm64/include/asm/pgtable.h'
         pgt_s = open(pgt_p).read()
-        if '#define arch_has_hw_pte_young cpu_has_hw_af' in pgt_s:
-            helper = (
-                '#include <asm/cpufeature.h>\n'
-                'static inline bool mglru_cpu_has_hw_af(void)\n'
-                '{\n'
-                '#ifdef CONFIG_ARM64_HW_AFDBM\n'
-                '\treturn cpus_have_const_cap(ARM64_HW_AF);\n'
-                '#else\n'
-                '\treturn false;\n'
-                '#endif\n'
-                '}\n'
-                '#define arch_has_hw_pte_young mglru_cpu_has_hw_af'
-            )
-            pgt_s = pgt_s.replace('#define arch_has_hw_pte_young cpu_has_hw_af', helper, 1)
-            open(pgt_p, 'w').write(pgt_s)
+        helper = (
+            '#include <asm/cpufeature.h>\n'
+            'static inline bool mglru_cpu_has_hw_af(void)\n'
+            '{\n'
+            '#ifdef CONFIG_ARM64_HW_AFDBM\n'
+            '\treturn cpus_have_const_cap(ARM64_HW_AF);\n'
+            '#else\n'
+            '\treturn false;\n'
+            '#endif\n'
+            '}\n'
+            '#define arch_has_hw_pte_young mglru_cpu_has_hw_af'
+        )
+        pgt_s, n_pgt = re.subn(r'#define\s+arch_has_hw_pte_young\s+cpu_has_hw_af\b', helper, pgt_s)
+        assert n_pgt == 1, f'arch_has_hw_pte_young nao encontrado (n={n_pgt})'
+        open(pgt_p, 'w').write(pgt_s)
 
         # 3. include/linux/page-flags.h: define TestClearPageLRU se ausente
         pf_p = 'include/linux/page-flags.h'

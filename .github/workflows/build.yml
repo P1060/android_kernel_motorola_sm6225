@@ -117,36 +117,40 @@ jobs:
     - name: Backport blu_schedutil
       if: ${{ inputs.blu_schedutil }}
       run: |
-        python3 - <<'EOF'
-        import re
+        cat > /tmp/gen_blu.py <<'EOF'
+        import re, textwrap
 
         src = open('kernel/sched/cpufreq_schedutil.c').read()
 
-        # Adapta o schedutil nativo do kernel 4.19 (Qualcomm WALT/PELT) para blu_schedutil
         blu = src.replace('sugov_', 'blugov_')
         blu = blu.replace('cpufreq_schedutil', 'cpufreq_blu_schedutil')
         blu = blu.replace('"schedutil"', '"blu_schedutil"')
         blu = blu.replace('CPU_FREQ_GOV_SCHEDUTIL', 'CPU_FREQ_GOV_BLU_SCHEDUTIL')
         blu = blu.replace('CPU_FREQ_DEFAULT_GOV_SCHEDUTIL', 'CPU_FREQ_DEFAULT_GOV_BLU_SCHEDUTIL')
 
-        # Adiciona tunables hispeed_freq e hispeed_load no struct blugov_tunables
         blu = re.sub(
             r'(struct blugov_tunables\s*\{)',
-            r'\1\n\tunsigned int hispeed_load;\n\tunsigned int hispeed_freq;',
+            r'
+	unsigned int hispeed_load;
+	unsigned int hispeed_freq;',
             blu,
             count=1
         )
 
-        # Injeta logica hispeed no calculo de proxima frequencia (get_next_freq)
         blu = re.sub(
             r'(unsigned int freq = arch_scale_freq_capacity[^;]+;)',
-            r'\1\n\tif (sg_policy->tunables->hispeed_freq && util * 100 >= max * sg_policy->tunables->hispeed_load) {\n\t\tunsigned int hispeed = sg_policy->tunables->hispeed_freq;\n\t\tif (hispeed > policy->max) hispeed = policy->max;\n\t\tif (hispeed < policy->min) hispeed = policy->min;\n\t\tif (freq < hispeed) freq = hispeed;\n\t}',
+            r'
+	if (sg_policy->tunables->hispeed_freq && util * 100 >= max * sg_policy->tunables->hispeed_load) {
+		unsigned int hispeed = sg_policy->tunables->hispeed_freq;
+		if (hispeed > policy->max) hispeed = policy->max;
+		if (hispeed < policy->min) hispeed = policy->min;
+		if (freq < hispeed) freq = hispeed;
+	}',
             blu,
             count=1
         )
 
-        # Atributos sysfs para hispeed_load e hispeed_freq
-        hispeed_attrs = '''
+        hispeed_attrs = textwrap.dedent('''
         static ssize_t hispeed_load_show(struct gov_attr_set *attr_set, char *buf)
         {
         	struct blugov_tunables *tunables = to_blugov_tunables(attr_set);
@@ -181,19 +185,23 @@ jobs:
 
         static struct governor_attr hispeed_load = __ATTR_RW(hispeed_load);
         static struct governor_attr hispeed_freq = __ATTR_RW(hispeed_freq);
-        '''
+        ''')
 
         blu = re.sub(
             r'(static struct attribute \*blugov_attributes\[\]\s*=\s*\{)',
-            hispeed_attrs + r'\n\1\n\t&hispeed_load.attr,\n\t&hispeed_freq.attr,',
+            hispeed_attrs + r'
+
+	&hispeed_load.attr,
+	&hispeed_freq.attr,',
             blu,
             count=1
         )
 
-        # Inicializa hispeed_load = 90 e hispeed_freq = policy->max no init
         blu = re.sub(
             r'(tunables->rate_limit_us\s*=[^;]+;)',
-            r'\1\n\ttunables->hispeed_load = 90;\n\ttunables->hispeed_freq = policy->max;',
+            r'
+	tunables->hispeed_load = 90;
+	tunables->hispeed_freq = policy->max;',
             blu,
             count=1
         )
@@ -201,37 +209,40 @@ jobs:
         open('kernel/sched/cpufreq_blu_schedutil.c', 'w').write(blu)
         assert 'hispeed_freq' in open('kernel/sched/cpufreq_blu_schedutil.c').read()
 
-        # Registra no kernel/sched/Makefile
         mk = open('kernel/sched/Makefile').read()
         if 'cpufreq_blu_schedutil.o' not in mk:
-            mk += '\nobj-$(CONFIG_CPU_FREQ_GOV_BLU_SCHEDUTIL) += cpufreq_blu_schedutil.o\n'
+            mk += '
+obj-$(CONFIG_CPU_FREQ_GOV_BLU_SCHEDUTIL) += cpufreq_blu_schedutil.o
+'
             open('kernel/sched/Makefile', 'w').write(mk)
 
-        # Registra no drivers/cpufreq/Kconfig
         kc = open('drivers/cpufreq/Kconfig').read()
         if 'CPU_FREQ_GOV_BLU_SCHEDUTIL' not in kc:
-            kc += '''
-        config CPU_FREQ_GOV_BLU_SCHEDUTIL
-        	bool "'blu_schedutil' cpufreq policy governor"
-        	depends on CPU_FREQ && SMP
-        	select CPU_FREQ_GOV_ATTR_SET
-        	select IRQ_WORK
-        	help
-        	  'blu_schedutil' - A modified schedutil governor with hispeed support.
-        '''
+            kc += textwrap.dedent('''
+            config CPU_FREQ_GOV_BLU_SCHEDUTIL
+            	bool "'blu_schedutil' cpufreq policy governor"
+            	depends on CPU_FREQ && SMP
+            	select CPU_FREQ_GOV_ATTR_SET
+            	select IRQ_WORK
+            	help
+            	  'blu_schedutil' - A modified schedutil governor with hispeed support.
+            ''')
             open('drivers/cpufreq/Kconfig', 'w').write(kc)
 
-        # Declara extern no include/linux/cpufreq.h
         hf = open('include/linux/cpufreq.h').read()
         if 'cpufreq_blu_schedutil' not in hf:
             hf = re.sub(
                 r'(extern struct cpufreq_governor cpufreq_gov_schedutil;)',
-                r'\1\n#ifdef CONFIG_CPU_FREQ_GOV_BLU_SCHEDUTIL\nextern struct cpufreq_governor cpufreq_gov_blu_schedutil;\n#endif',
+                r'
+#ifdef CONFIG_CPU_FREQ_GOV_BLU_SCHEDUTIL
+extern struct cpufreq_governor cpufreq_gov_blu_schedutil;
+#endif',
                 hf,
                 count=1
             )
             open('include/linux/cpufreq.h', 'w').write(hf)
         EOF
+        python3 /tmp/gen_blu.py
 
     - name: Backport MGLRU
       if: ${{ inputs.mglru }}
@@ -432,7 +443,6 @@ struct lru_gen_struct', 1)
 ',
             vm_s
         )
-        # Define min_ttl_ms padrao de 1000ms direto no kernel para quem instalar o zip
         vm_s = re.sub(
             r'(unsigned long lru_gen_min_ttl\s*=\s*)0(\s*;)',
             r'msecs_to_jiffies(1000)',

@@ -11,6 +11,10 @@ on:
         description: "Incluir LZ4KD (desmarque se a build falhar nele)"
         type: boolean
         default: true
+      adreno:
+        description: "Incluir Adreno Idler"
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -81,6 +85,27 @@ jobs:
         sed -i '0,/"lzo",/s//"lzo",\n#if IS_ENABLED(CONFIG_CRYPTO_LZ4KD)\n\t"lz4kd",\n#endif/' drivers/block/zram/zcomp.c
         grep -q '"lz4kd"' drivers/block/zram/zcomp.c
 
+    - name: Adreno Idler
+      if: ${{ inputs.adreno }}
+      run: |
+        curl -fsSL https://raw.githubusercontent.com/friedrich420/Sprint-Note-4-Android-5.1.1-Kernel/master/drivers/devfreq/adreno_idler.c -o drivers/devfreq/adreno_idler.c
+        grep -q "int adreno_idler" drivers/devfreq/adreno_idler.c
+        echo 'obj-$(CONFIG_ADRENO_IDLER) += adreno_idler.o' >> drivers/devfreq/Makefile
+        printf '\nconfig ADRENO_IDLER\n\tbool "Adreno Idler"\n\tdepends on PM_DEVFREQ\n' >> drivers/devfreq/Kconfig
+        python3 - <<'EOF'
+        import re
+        p = 'drivers/devfreq/governor_msm_adreno_tz.c'
+        s = open(p).read()
+        m = re.search(r'\*freq\s*=\s*stats(->|\.)current_frequency;', s)
+        assert m, 'ponto de insercao nao encontrado'
+        arg = '*stats' if m[1] == '->' else 'stats'
+        hook = f'\n#ifdef CONFIG_ADRENO_IDLER\n\tif (adreno_idler({arg}, devfreq, freq))\n\t\treturn 0;\n#endif'
+        s = s[:m.end()] + hook + s[m.end():]
+        decl = 'int adreno_idler(struct devfreq_dev_status stats, struct devfreq *devfreq, unsigned long *freq);\n'
+        i = s.index('\n', s.rindex('#include')) + 1
+        open(p, 'w').write(s[:i] + decl + s[i:])
+        EOF
+
     - name: Configure Kernel
       run: |
         export PATH="$PWD/clang/bin:$PATH"
@@ -100,13 +125,19 @@ jobs:
         if [ "${{ inputs.lz4kd }}" = "true" ]; then
           ./scripts/config --file out/.config -e CONFIG_CRYPTO_LZ4KD
         fi
+        if [ "${{ inputs.adreno }}" = "true" ]; then
+          ./scripts/config --file out/.config -e CONFIG_ADRENO_IDLER
+        fi
         if [ "${{ inputs.ksu }}" = "true" ]; then
           ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS
         fi
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
-        grep -E "LZ4KD|TCP_CONG|CONFIG_ZRAM|ZSMALLOC|ZSTD|CONFIG_KSU" out/.config || true
+        grep -E "LZ4KD|TCP_CONG|CONFIG_ZRAM|ZSMALLOC|ZSTD|CONFIG_KSU|ADRENO_IDLER" out/.config || true
         if [ "${{ inputs.lz4kd }}" = "true" ]; then
           grep -q "CONFIG_CRYPTO_LZ4KD=y" out/.config
+        fi
+        if [ "${{ inputs.adreno }}" = "true" ]; then
+          grep -q "CONFIG_ADRENO_IDLER=y" out/.config
         fi
 
     - name: Compile Kernel

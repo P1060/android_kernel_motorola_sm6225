@@ -252,11 +252,23 @@ jobs:
         swap_s = swap_s.replace('\tbool active = PageActive(page);\n', '\tbool active __maybe_unused = PageActive(page);\n')
         open(swap_p, 'w').write(swap_s)
 
-        # 2. arch/arm64/include/asm/pgtable.h: cpu_has_hw_af exige asm/cpufeature.h
+        # 2. arch/arm64/include/asm/pgtable.h: define fallback seguro para cpu_has_hw_af()
         pgt_p = 'arch/arm64/include/asm/pgtable.h'
         pgt_s = open(pgt_p).read()
-        if 'cpu_has_hw_af' in pgt_s and '<asm/cpufeature.h>' not in pgt_s:
-            pgt_s = pgt_s.replace('#include <asm/pgtable-hwdef.h>', '#include <asm/pgtable-hwdef.h>\n#include <asm/cpufeature.h>', 1)
+        if '#define arch_has_hw_pte_young cpu_has_hw_af' in pgt_s:
+            helper = (
+                '#include <asm/cpufeature.h>\n'
+                'static inline bool mglru_cpu_has_hw_af(void)\n'
+                '{\n'
+                '#ifdef CONFIG_ARM64_HW_AFDBM\n'
+                '\treturn cpus_have_const_cap(ARM64_HW_AF);\n'
+                '#else\n'
+                '\treturn false;\n'
+                '#endif\n'
+                '}\n'
+                '#define arch_has_hw_pte_young mglru_cpu_has_hw_af'
+            )
+            pgt_s = pgt_s.replace('#define arch_has_hw_pte_young cpu_has_hw_af', helper, 1)
             open(pgt_p, 'w').write(pgt_s)
 
         # 3. include/linux/page-flags.h: define TestClearPageLRU se ausente

@@ -60,6 +60,9 @@ jobs:
               python3 /tmp/fix_swap.py
               git add mm/swap_state.c mm/vmscan.c
               GIT_EDITOR=true git cherry-pick --continue
+            elif ! git diff --name-only --diff-filter=U | grep -qv '^arch/arm64/configs/'; then
+              echo "Pulando config de outro aparelho"
+              git cherry-pick --skip
             else
               echo "PAROU EM $N: $sha $titulo"
               git diff --name-only --diff-filter=U | tee arquivos.txt

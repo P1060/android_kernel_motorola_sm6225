@@ -23,6 +23,27 @@ jobs:
             assert n == 1, 'funcao antiga nao encontrada: ' + f
         open(p, 'w').write(antes + m[2] + s[m.end():])
         EOF
+        cat > /tmp/fix_swap.py <<'EOF'
+        import re
+        C = r'^<<<<<<< [^\n]*\n(.*?)^\|{7} [^\n]*\n.*?^=======\n.*?^>>>>>>> [^\n]*\n'
+        def ler(p): return open(p).read()
+        def troca(s, velho, novo):
+            assert s.count(velho) == 1, 'trecho nao encontrado: ' + velho
+            return s.replace(velho, novo)
+        # swap_state.c: mantem o seu cache de swap (sem shadow)
+        p = 'mm/swap_state.c'
+        s, n = re.subn(C, lambda m: m[1], ler(p), flags=re.M | re.S)
+        assert n == 2
+        s = troca(s, '\tvoid *shadow = NULL;\n', '')
+        s = troca(s, '\t\t\tSetPageWorkingset(new_page);\n', '\t\t\tif (!lru_gen_enabled())\n\t\t\t\tSetPageWorkingset(new_page);\n')
+        open(p, 'w').write(s)
+        # vmscan.c: sem shadow para paginas anonimas
+        p = 'mm/vmscan.c'
+        s, n = re.subn(C, lambda m: m[1], ler(p), flags=re.M | re.S)
+        assert n == 1
+        s = troca(s, '\t\tif (lru_gen_enabled())\n\t\t\tshadow = lru_gen_eviction(page);\n\t\tmem_cgroup_swapout', '\t\tmem_cgroup_swapout')
+        open(p, 'w').write(s)
+        EOF
         git fetch --depth=800 https://github.com/kisodev/android_kernel_xiaomi_sdm845 HEAD
         git log FETCH_HEAD --reverse --no-merges -i -E --grep='multi-gen|mglru|lru_gen|hw_pte_young' --format='%H %s' > lista.txt
         echo "Total: $(wc -l < lista.txt)"
@@ -34,6 +55,10 @@ jobs:
             if [[ $sha == b3dd3b01* && "$(git diff --name-only --diff-filter=U)" == "include/linux/mm_inline.h" ]]; then
               python3 /tmp/fix_inline.py
               git add include/linux/mm_inline.h
+              GIT_EDITOR=true git cherry-pick --continue
+            elif [[ $sha == 3b210b86* && "$(git diff --name-only --diff-filter=U | tr '\n' ' ')" == "mm/swap_state.c mm/vmscan.c " ]]; then
+              python3 /tmp/fix_swap.py
+              git add mm/swap_state.c mm/vmscan.c
               GIT_EDITOR=true git cherry-pick --continue
             else
               echo "PAROU EM $N: $sha $titulo"

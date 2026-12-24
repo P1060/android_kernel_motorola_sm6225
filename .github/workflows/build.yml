@@ -194,10 +194,44 @@ jobs:
         python3 - <<'EOF'
         import glob, re
 
-        # Adapta chamadas antigas de 3 argumentos (page, lruvec, lru) -> 2 argumentos (page, lruvec)
-        # nas funcoes add_page_to_lru_list, add_page_to_lru_list_tail e del_page_from_lru_list
-        funcs = ('add_page_to_lru_list', 'add_page_to_lru_list_tail', 'del_page_from_lru_list')
-        pat = re.compile(r'\b(' + '|'.join(funcs) + r')\s*\(([^;{}()]+),([^;{}()]+),([^;{}()]+)\)')
+        funcs = {'add_page_to_lru_list', 'add_page_to_lru_list_tail', 'del_page_from_lru_list'}
+
+        def strip_third_arg(text):
+            out = []
+            i = 0
+            n = len(text)
+            count = 0
+            while i < n:
+                m = re.search(r'\b(add_page_to_lru_list_tail|add_page_to_lru_list|del_page_from_lru_list)\s*\(', text[i:])
+                if not m:
+                    out.append(text[i:])
+                    break
+                start = i + m.start()
+                open_paren = i + m.end() - 1
+                out.append(text[i:open_paren + 1])
+                depth = 1
+                j = open_paren + 1
+                commas = []
+                while j < n and depth > 0:
+                    ch = text[j]
+                    if ch == '(':
+                        depth += 1
+                    elif ch == ')':
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    elif ch == ',' and depth == 1:
+                        commas.append(j)
+                    j += 1
+                if depth == 0 and len(commas) == 2:
+                    # Mantem apenas os 2 primeiros argumentos
+                    out.append(text[open_paren + 1:commas[1]])
+                    out.append(')')
+                    count += 1
+                else:
+                    out.append(text[open_paren + 1:j + 1])
+                i = j + 1
+            return ''.join(out), count
 
         changed_files = 0
         for path in glob.glob('**/*.c', recursive=True) + glob.glob('**/*.h', recursive=True):
@@ -205,13 +239,20 @@ jobs:
                 continue
             with open(path, 'r', encoding='utf-8', errors='ignore') as f:
                 content = f.read()
-            new_content, n = pat.subn(r'\1(\2,\3)', content)
-            if n > 0:
-                with open(path, 'w', encoding='utf-8') as f:
-                    f.write(new_content)
-                print(f'Atualizado {path}: {n} chamadas')
-                changed_files += 1
-        print(f'Total de arquivos atualizados para nova assinatura LRU: {changed_files}')
+            if any(fn in content for fn in funcs):
+                new_content, n = strip_third_arg(content)
+                if n > 0:
+                    with open(path, 'w', encoding='utf-8') as f:
+                        f.write(new_content)
+                    print(f'Atualizado {path}: {n} chamadas')
+                    changed_files += 1
+        print(f'Total de arquivos atualizados: {changed_files}')
+
+        # Corrige variavel 'active' nao utilizada em mm/swap.c apos remover o 3o argumento
+        swap_p = 'mm/swap.c'
+        swap_s = open(swap_p).read()
+        swap_s = swap_s.replace('\tbool active = PageActive(page);\n', '\tbool active __maybe_unused = PageActive(page);\n')
+        open(swap_p, 'w').write(swap_s)
         EOF
 
     - name: Configure Kernel

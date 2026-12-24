@@ -63,6 +63,11 @@ jobs:
             elif ! git diff --name-only --diff-filter=U | grep -qv '^arch/arm64/configs/'; then
               echo "Pulando config de outro aparelho"
               git cherry-pick --skip
+            elif [[ $sha == d2eca957* && "$(git diff --name-only --diff-filter=U)" == "arch/Kconfig" ]]; then
+              sed -i '/^<<<<<<< /,/^=======$/d; /^>>>>>>> /d' arch/Kconfig
+              test "$(grep -c '^config ARCH_HAS_NONLEAF_PMD_YOUNG' arch/Kconfig)" = 1
+              git add arch/Kconfig
+              GIT_EDITOR=true git cherry-pick --continue
             else
               echo "PAROU EM $N: $sha $titulo"
               git diff --name-only --diff-filter=U | tee arquivos.txt

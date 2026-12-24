@@ -186,11 +186,7 @@ jobs:
         s = open(p).read()
         assert 'struct lru_gen_struct' in s, 'struct lru_gen_struct nao encontrada'
         if '#define ANON_AND_FILE' not in s:
-            s = s.replace('struct lru_gen_struct', '#ifndef ANON_AND_FILE
-#define ANON_AND_FILE 2
-#endif
-
-struct lru_gen_struct', 1)
+            s = s.replace('struct lru_gen_struct', '#ifndef ANON_AND_FILE\n#define ANON_AND_FILE 2\n#endif\n\nstruct lru_gen_struct', 1)
             open(p, 'w').write(s)
         assert '#define ANON_AND_FILE' in open(p).read(), 'falha ao inserir ANON_AND_FILE'
         EOF

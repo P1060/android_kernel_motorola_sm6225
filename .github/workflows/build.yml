@@ -194,6 +194,14 @@ jobs:
             s = s.replace('struct lru_gen_struct', '#ifndef ANON_AND_FILE\n#define ANON_AND_FILE 2\n#endif\n\nstruct lru_gen_struct', 1)
             open(p, 'w').write(s)
 
+        # Define TestClearPageLRU em include/linux/page-flags.h
+        pf_p = 'include/linux/page-flags.h'
+        pf_s = open(pf_p).read()
+        if 'TestClearPageLRU' not in pf_s:
+            pf_s = pf_s.replace('PAGEFLAG(LRU, lru, PF_HEAD)', 'PAGEFLAG(LRU, lru, PF_HEAD)\n\tTESTCLEARFLAG(LRU, lru, PF_HEAD)', 1)
+            open(pf_p, 'w').write(pf_s)
+        assert 'TestClearPageLRU' in open(pf_p).read(), 'TestClearPageLRU nao foi inserido'
+
         def strip_third_arg(text):
             out, i, n, count = [], 0, len(text), 0
             while i < n:
@@ -284,7 +292,7 @@ jobs:
           ./scripts/config --file out/.config -e CONFIG_ADRENO_IDLER
         fi
         if [ "${{ inputs.mglru }}" = "true" ]; then
-          ./scripts/config --file out/.config -e CONFIG_LRU_GEN -e CONFIG_LRU_GEN_ENABLED
+          ./scripts/config --file out/.config -e CONFIG_LRU_GEN -e CONFIG_LRU_GEN_ENABLED -d CONFIG_LRU_GEN_STATS
         fi
         if [ "${{ inputs.ksu }}" = "true" ]; then
           ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS

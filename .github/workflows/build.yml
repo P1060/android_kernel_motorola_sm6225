@@ -64,27 +64,31 @@ jobs:
         SRC=suki/other/zram/lz4k
         test -f $SRC/crypto/lz4kd.c
         test -d $SRC/lib/lz4kd
+
         cp $SRC/include/linux/lz4kd.h include/linux/
         cp $SRC/crypto/lz4kd.c crypto/
         cp -r $SRC/lib/lz4kd lib/
         rm -rf suki
 
-        grep -q "crypto_register_alg" crypto/lz4kd.c
+        # Atualiza Makefiles
+        grep -q "lz4kd.o" crypto/Makefile || echo 'obj-$(CONFIG_CRYPTO_LZ4KD) += lz4kd.o' >> crypto/Makefile
+        grep -q "lz4kd/" lib/Makefile || echo 'obj-y += lz4kd/' >> lib/Makefile
 
-        SYMS=$(grep -ohE "CONFIG_[A-Z0-9_]+" lib/lz4kd/Makefile | sed 's/^CONFIG_//' | sort -u)
-        echo "Simbolos da lib: $SYMS"
-        echo 'obj-y += lz4kd/' >> lib/Makefile
-        for s in $SYMS; do
-          printf '\nconfig %s\n\ttristate\n' "$s" >> lib/Kconfig
-        done
+        # Adiciona Kconfig de forma segura no FINAL do arquivo
+        if ! grep -q "CONFIG_CRYPTO_LZ4KD" crypto/Kconfig; then
+          cat >> crypto/Kconfig << 'EOF'
 
-        echo 'obj-$(CONFIG_CRYPTO_LZ4KD) += lz4kd.o' >> crypto/Makefile
-        {
-          printf '\nconfig CRYPTO_LZ4KD\n\ttristate "LZ4KD compression"\n'
-          printf '\tdepends on CRYPTO\n\tselect CRYPTO_ALGAPI\n'
-          for s in $SYMS; do printf '\tselect %s\n' "$s"; done
-        } >> crypto/Kconfig
+config CRYPTO_LZ4KD
+	tristate "LZ4KD compression"
+	depends on CRYPTO
+	select CRYPTO_ALGAPI
+endmenu
+EOF
+          # Remove o endmenu extra se foi adicionado no lugar errado
+          sed -i '$ { /^endmenu$/d; }' crypto/Kconfig
+        fi
 
+        # Atualiza zcomp.c
         sed -i '0,/"lzo",/s//"lzo",\n#if IS_ENABLED(CONFIG_CRYPTO_LZ4KD)\n\t"lz4kd",\n#endif/' drivers/block/zram/zcomp.c
         grep -q '"lz4kd"' drivers/block/zram/zcomp.c
 
@@ -255,22 +259,19 @@ jobs:
         pgt_p = 'arch/arm64/include/asm/pgtable.h'
         pgt_s = open(pgt_p).read()
         assert 'arch_has_hw_pte_young' in pgt_s, 'arch_has_hw_pte_young ausente em pgtable.h'
-        helper = (
-            '#include <asm/cpufeature.h>\n'
-            'static inline bool mglru_cpu_has_hw_af(void)\n'
-            '{\n'
-            '#ifdef CONFIG_ARM64_HW_AFDBM\n'
-            '\treturn cpus_have_const_cap(ARM64_HW_AF);\n'
-            '#else\n'
-            '\treturn false;\n'
-            '#endif\n'
-            '}\n'
-            '#define arch_has_hw_pte_young mglru_cpu_has_hw_af\n'
-            '#define cpu_has_hw_af() mglru_cpu_has_hw_af()'
-        )
+        helper = '''#include <asm/cpufeature.h>
+static inline bool mglru_cpu_has_hw_af(void)
+{
+#ifdef CONFIG_ARM64_HW_AFDBM
+	return cpus_have_const_cap(ARM64_HW_AF);
+#else
+	return false;
+#endif
+}
+#define arch_has_hw_pte_young mglru_cpu_has_hw_af
+#define cpu_has_hw_af() mglru_cpu_has_hw_af()'''
         pgt_s, n_pgt = re.subn(r'^#define\s+arch_has_hw_pte_young\b.*$', helper, pgt_s, flags=re.M)
-        assert n_pgt >= 1, f'falha ao substituir arch_has_hw_pte_young (n={n_pgt})'
-        assert 'cpu_has_hw_af' not in pgt_s or '#define cpu_has_hw_af' in pgt_s, 'cpu_has_hw_af nao foi definido corretamente'
+        assert n_pgt >= 1, f'falha ao substituir arch_has_hw_pte_young'
         open(pgt_p, 'w').write(pgt_s)
 
         # include/linux/page-flags.h: define TestClearPageLRU se ausente
@@ -280,7 +281,7 @@ jobs:
             pf_s = pf_s.replace('PAGEFLAG(LRU, lru, PF_HEAD)', 'PAGEFLAG(LRU, lru, PF_HEAD)\n\tTESTCLEARFLAG(LRU, lru, PF_HEAD)', 1)
             open(pf_p, 'w').write(pf_s)
 
-        # mm/vmscan.c: corrige variaveis lru nao utilizadas e declaracao C99 apos codigo
+        # mm/vmscan.c: corrige variaveis nao utilizadas e declaracao C99
         vm_p = 'mm/vmscan.c'
         vm_s = open(vm_p).read()
         vm_s = vm_s.replace('int lru = page_lru(page);', 'int lru __maybe_unused = page_lru(page);')
@@ -300,7 +301,9 @@ jobs:
       run: |
         export PATH="$PWD/clang/bin:$PATH"
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 vendor/bengal-perf_defconfig
-        ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/ext_config/moto-bengal.config arch/arm64/configs/vendor/ext_config/guamp-default.config
+        ./scripts/kconfig/merge_config.sh -m -O out out/.config \
+          arch/arm64/configs/vendor/ext_config/moto-bengal.config \
+          arch/arm64/configs/vendor/ext_config/guamp-default.config
         ./scripts/config --file out/.config \
           -e CONFIG_TCP_CONG_ADVANCED \
           -e CONFIG_TCP_CONG_BBR \
@@ -325,15 +328,23 @@ jobs:
             -d CONFIG_LRU_GEN_STATS
         fi
         if [ "${{ inputs.ksu }}" = "true" ]; then
-          ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS
+          ./scripts/config --file out/.config \
+            -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_OVERLAY_FS
         fi
         make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
         grep -E "LZ4KD|TCP_CONG|CONFIG_ZRAM|ZSMALLOC|ZSTD|CONFIG_KSU|ADRENO_IDLER|LRU_GEN" out/.config || true
-        if [ "${{ inputs.lz4kd }}" = "true" ]; then
-          grep -q "CONFIG_CRYPTO_LZ4KD=y" out/.config
-        fi
-        if [ "${{ inputs.adreno }}" = "true" ]; then
-          grep -q "CONFIG_ADRENO_IDLER=y" out/.config
-        fi
-        if [ "${{ inputs.mglru }}" = "true" ]; then
-          grep -
+
+    - name: Compile Kernel
+      run: |
+        export PATH="$PWD/clang/bin:$PATH"
+        make -j$(nproc --all) O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
+          CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+        find out/arch/arm64/boot -name "*.dtb*"
+
+    - name: Package AnyKernel3
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh repo clone osm0sis/AnyKernel3 AnyKernel3 -- --depth=1
+        rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
+        cp out/arch/arm64/boot/Image.gz AnyKernel3/

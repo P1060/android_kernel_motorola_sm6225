@@ -70,11 +70,9 @@ jobs:
         cp -r $SRC/lib/lz4kd lib/
         rm -rf suki
 
-        # Atualiza Makefiles
         grep -q "lz4kd.o" crypto/Makefile || echo 'obj-$(CONFIG_CRYPTO_LZ4KD) += lz4kd.o' >> crypto/Makefile
         grep -q "lz4kd/" lib/Makefile || echo 'obj-y += lz4kd/' >> lib/Makefile
 
-        # Adiciona Kconfig de forma segura no FINAL do arquivo
         if ! grep -q "CONFIG_CRYPTO_LZ4KD" crypto/Kconfig; then
           cat >> crypto/Kconfig << 'EOF'
 
@@ -82,13 +80,9 @@ config CRYPTO_LZ4KD
 	tristate "LZ4KD compression"
 	depends on CRYPTO
 	select CRYPTO_ALGAPI
-endmenu
 EOF
-          # Remove o endmenu extra se foi adicionado no lugar errado
-          sed -i '$ { /^endmenu$/d; }' crypto/Kconfig
         fi
 
-        # Atualiza zcomp.c
         sed -i '0,/"lzo",/s//"lzo",\n#if IS_ENABLED(CONFIG_CRYPTO_LZ4KD)\n\t"lz4kd",\n#endif/' drivers/block/zram/zcomp.c
         grep -q '"lz4kd"' drivers/block/zram/zcomp.c
 
@@ -248,14 +242,17 @@ EOF
                     print(f'Atualizado {path}: {n} chamadas')
                     changed_files += 1
         print(f'Total de arquivos atualizados: {changed_files}')
+        EOF
 
-        # mm/swap.c: variavel active nao utilizada
+        python3 - <<'EOF'
         swap_p = 'mm/swap.c'
         swap_s = open(swap_p).read()
         swap_s = swap_s.replace('\tbool active = PageActive(page);\n', '\tbool active __maybe_unused = PageActive(page);\n')
         open(swap_p, 'w').write(swap_s)
+        EOF
 
-        # arch/arm64/include/asm/pgtable.h: define fallback seguro para cpu_has_hw_af()
+        python3 - <<'EOF'
+        import re
         pgt_p = 'arch/arm64/include/asm/pgtable.h'
         pgt_s = open(pgt_p).read()
         assert 'arch_has_hw_pte_young' in pgt_s, 'arch_has_hw_pte_young ausente em pgtable.h'
@@ -271,17 +268,20 @@ static inline bool mglru_cpu_has_hw_af(void)
 #define arch_has_hw_pte_young mglru_cpu_has_hw_af
 #define cpu_has_hw_af() mglru_cpu_has_hw_af()'''
         pgt_s, n_pgt = re.subn(r'^#define\s+arch_has_hw_pte_young\b.*$', helper, pgt_s, flags=re.M)
-        assert n_pgt >= 1, f'falha ao substituir arch_has_hw_pte_young'
+        assert n_pgt >= 1, 'falha ao substituir arch_has_hw_pte_young'
         open(pgt_p, 'w').write(pgt_s)
+        EOF
 
-        # include/linux/page-flags.h: define TestClearPageLRU se ausente
+        python3 - <<'EOF'
         pf_p = 'include/linux/page-flags.h'
         pf_s = open(pf_p).read()
         if 'TestClearPageLRU' not in pf_s:
             pf_s = pf_s.replace('PAGEFLAG(LRU, lru, PF_HEAD)', 'PAGEFLAG(LRU, lru, PF_HEAD)\n\tTESTCLEARFLAG(LRU, lru, PF_HEAD)', 1)
             open(pf_p, 'w').write(pf_s)
+        EOF
 
-        # mm/vmscan.c: corrige variaveis nao utilizadas e declaracao C99
+        python3 - <<'EOF'
+        import re
         vm_p = 'mm/vmscan.c'
         vm_s = open(vm_p).read()
         vm_s = vm_s.replace('int lru = page_lru(page);', 'int lru __maybe_unused = page_lru(page);')
@@ -294,7 +294,6 @@ static inline bool mglru_cpu_has_hw_af(void)
         open(vm_p, 'w').write(vm_s)
         EOF
 
-        # Permite declaracoes depois de codigo no mm/
         grep -q "Wdeclaration-after-statement" mm/Makefile || echo 'ccflags-y += -Wno-declaration-after-statement' >> mm/Makefile
 
     - name: Configure Kernel
@@ -348,3 +347,16 @@ static inline bool mglru_cpu_has_hw_af(void)
         gh repo clone osm0sis/AnyKernel3 AnyKernel3 -- --depth=1
         rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
         cp out/arch/arm64/boot/Image.gz AnyKernel3/
+        if [ -f out/arch/arm64/boot/dts/vendor/qcom/bengal.dtb ]; then
+          cp out/arch/arm64/boot/dts/vendor/qcom/bengal.dtb AnyKernel3/dtb
+        else
+          cp out/arch/arm64/boot/dts/qcom/bengal.dtb AnyKernel3/dtb 2>/dev/null || echo "bengal.dtb nao encontrado"
+fi
+         cd AnyKernel3
+         zip -r9 ../Kernel-guamp.zip * -x .git README.md *placeholder
+         cd ..
+     - name: Upload Artifact
+       uses: actions/upload-artifact@v4
+       with:
+         name: Kernel-guamp
+         path: Kernel-guamp.zip

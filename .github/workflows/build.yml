@@ -122,72 +122,74 @@ jobs:
 
         src = open('kernel/sched/cpufreq_schedutil.c').read()
 
-        blu = src.replace('sugov_', 'blugov_')
+        # Mantem trace_sugov_* intacto e renomeia apenas os simbolos do governador
+        blu = re.sub(r'(?<!trace_)sugov_', 'blugov_', src)
         blu = blu.replace('cpufreq_schedutil', 'cpufreq_blu_schedutil')
         blu = blu.replace('"schedutil"', '"blu_schedutil"')
         blu = blu.replace('CPU_FREQ_GOV_SCHEDUTIL', 'CPU_FREQ_GOV_BLU_SCHEDUTIL')
         blu = blu.replace('CPU_FREQ_DEFAULT_GOV_SCHEDUTIL', 'CPU_FREQ_DEFAULT_GOV_BLU_SCHEDUTIL')
 
-        blu = re.sub(
-            r'(struct blugov_tunables\s*\{)',
-            r'\1\n\tunsigned int hispeed_load;\n\tunsigned int hispeed_freq;',
-            blu,
-            count=1
-        )
-
-        blu = re.sub(
-            r'(unsigned int freq = arch_scale_freq_capacity[^;]+;)',
-            r'\1\n\tif (sg_policy->tunables->hispeed_freq && util * 100 >= max * sg_policy->tunables->hispeed_load) {\n\t\tunsigned int hispeed = sg_policy->tunables->hispeed_freq;\n\t\tif (hispeed > policy->max) hispeed = policy->max;\n\t\tif (hispeed < policy->min) hispeed = policy->min;\n\t\tif (freq < hispeed) freq = hispeed;\n\t}',
-            blu,
-            count=1
-        )
-
-        hispeed_attrs = (
-            'static ssize_t hispeed_load_show(struct gov_attr_set *attr_set, char *buf)\n'
-            '{\n'
-            '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
-            '\treturn sprintf(buf, "%u\\n", tunables->hispeed_load);\n'
-            '}\n\n'
-            'static ssize_t hispeed_load_store(struct gov_attr_set *attr_set, const char *buf, size_t count)\n'
-            '{\n'
-            '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
-            '\tunsigned int val;\n'
-            '\tif (kstrtouint(buf, 10, &val) || val > 100)\n'
-            '\t\treturn -EINVAL;\n'
-            '\ttunables->hispeed_load = val;\n'
-            '\treturn count;\n'
-            '}\n\n'
-            'static ssize_t hispeed_freq_show(struct gov_attr_set *attr_set, char *buf)\n'
-            '{\n'
-            '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
-            '\treturn sprintf(buf, "%u\\n", tunables->hispeed_freq);\n'
-            '}\n\n'
-            'static ssize_t hispeed_freq_store(struct gov_attr_set *attr_set, const char *buf, size_t count)\n'
-            '{\n'
-            '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
-            '\tunsigned int val;\n'
-            '\tif (kstrtouint(buf, 10, &val))\n'
-            '\t\treturn -EINVAL;\n'
-            '\ttunables->hispeed_freq = val;\n'
-            '\treturn count;\n'
-            '}\n\n'
-            'static struct governor_attr hispeed_load = __ATTR_RW(hispeed_load);\n'
-            'static struct governor_attr hispeed_freq = __ATTR_RW(hispeed_freq);\n'
-        )
-
-        blu = re.sub(
-            r'(static struct attribute \*blugov_attributes\[\]\s*=\s*\{)',
-            hispeed_attrs + r'\n\1\n\t&hispeed_load.attr,\n\t&hispeed_freq.attr,',
-            blu,
-            count=1
-        )
-
-        blu = re.sub(
-            r'(tunables->rate_limit_us\s*=[^;]+;)',
-            r'\1\n\ttunables->hispeed_load = 90;\n\ttunables->hispeed_freq = policy->max;',
-            blu,
-            count=1
-        )
+        # Se o kernel CAF ja tiver hispeed_load/hispeed_freq nativos, apenas ajusta os defaults do blu_schedutil
+        if 'hispeed_freq' in blu:
+            blu = re.sub(r'(tunables->hispeed_load\s*=\s*)\d+(\s*;)', r'\g<1>90\2', blu)
+            blu = re.sub(r'(tunables->hispeed_freq\s*=\s*)[^;]+(;)', r'\g<1>policy->max\2', blu)
+        else:
+            blu = re.sub(
+                r'(struct blugov_tunables\s*\{)',
+                r'\1\n\tunsigned int hispeed_load;\n\tunsigned int hispeed_freq;',
+                blu,
+                count=1
+            )
+            blu = re.sub(
+                r'(unsigned int freq = arch_scale_freq_capacity[^;]+;)',
+                r'\1\n\tif (sg_policy->tunables->hispeed_freq && util * 100 >= max * sg_policy->tunables->hispeed_load) {\n\t\tunsigned int hispeed = sg_policy->tunables->hispeed_freq;\n\t\tif (hispeed > policy->max) hispeed = policy->max;\n\t\tif (hispeed < policy->min) hispeed = policy->min;\n\t\tif (freq < hispeed) freq = hispeed;\n\t}',
+                blu,
+                count=1
+            )
+            hispeed_attrs = (
+                'static ssize_t hispeed_load_show(struct gov_attr_set *attr_set, char *buf)\n'
+                '{\n'
+                '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
+                '\treturn sprintf(buf, "%u\\n", tunables->hispeed_load);\n'
+                '}\n\n'
+                'static ssize_t hispeed_load_store(struct gov_attr_set *attr_set, const char *buf, size_t count)\n'
+                '{\n'
+                '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
+                '\tunsigned int val;\n'
+                '\tif (kstrtouint(buf, 10, &val) || val > 100)\n'
+                '\t\treturn -EINVAL;\n'
+                '\ttunables->hispeed_load = val;\n'
+                '\treturn count;\n'
+                '}\n\n'
+                'static ssize_t hispeed_freq_show(struct gov_attr_set *attr_set, char *buf)\n'
+                '{\n'
+                '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
+                '\treturn sprintf(buf, "%u\\n", tunables->hispeed_freq);\n'
+                '}\n\n'
+                'static ssize_t hispeed_freq_store(struct gov_attr_set *attr_set, const char *buf, size_t count)\n'
+                '{\n'
+                '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
+                '\tunsigned int val;\n'
+                '\tif (kstrtouint(buf, 10, &val))\n'
+                '\t\treturn -EINVAL;\n'
+                '\ttunables->hispeed_freq = val;\n'
+                '\treturn count;\n'
+                '}\n\n'
+                'static struct governor_attr hispeed_load = __ATTR_RW(hispeed_load);\n'
+                'static struct governor_attr hispeed_freq = __ATTR_RW(hispeed_freq);\n'
+            )
+            blu = re.sub(
+                r'(static struct attribute \*blugov_attributes\[\]\s*=\s*\{)',
+                hispeed_attrs + r'\n\1\n\t&hispeed_load.attr,\n\t&hispeed_freq.attr,',
+                blu,
+                count=1
+            )
+            blu = re.sub(
+                r'(tunables->rate_limit_us\s*=[^;]+;)',
+                r'\1\n\ttunables->hispeed_load = 90;\n\ttunables->hispeed_freq = policy->max;',
+                blu,
+                count=1
+            )
 
         open('kernel/sched/cpufreq_blu_schedutil.c', 'w').write(blu)
         assert 'hispeed_freq' in open('kernel/sched/cpufreq_blu_schedutil.c').read()

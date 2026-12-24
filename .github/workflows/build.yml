@@ -206,7 +206,6 @@ jobs:
                 if not m:
                     out.append(text[i:])
                     break
-                start = i + m.start()
                 open_paren = i + m.end() - 1
                 out.append(text[i:open_paren + 1])
                 depth = 1
@@ -224,7 +223,6 @@ jobs:
                         commas.append(j)
                     j += 1
                 if depth == 0 and len(commas) == 2:
-                    # Mantem apenas os 2 primeiros argumentos
                     out.append(text[open_paren + 1:commas[1]])
                     out.append(')')
                     count += 1
@@ -248,12 +246,41 @@ jobs:
                     changed_files += 1
         print(f'Total de arquivos atualizados: {changed_files}')
 
-        # Corrige variavel 'active' nao utilizada em mm/swap.c apos remover o 3o argumento
+        # 1. mm/swap.c: variavel active nao utilizada
         swap_p = 'mm/swap.c'
         swap_s = open(swap_p).read()
         swap_s = swap_s.replace('\tbool active = PageActive(page);\n', '\tbool active __maybe_unused = PageActive(page);\n')
         open(swap_p, 'w').write(swap_s)
+
+        # 2. arch/arm64/include/asm/pgtable.h: cpu_has_hw_af exige asm/cpufeature.h
+        pgt_p = 'arch/arm64/include/asm/pgtable.h'
+        pgt_s = open(pgt_p).read()
+        if 'cpu_has_hw_af' in pgt_s and '<asm/cpufeature.h>' not in pgt_s:
+            pgt_s = pgt_s.replace('#include <asm/pgtable-hwdef.h>', '#include <asm/pgtable-hwdef.h>\n#include <asm/cpufeature.h>', 1)
+            open(pgt_p, 'w').write(pgt_s)
+
+        # 3. include/linux/page-flags.h: define TestClearPageLRU se ausente
+        pf_p = 'include/linux/page-flags.h'
+        pf_s = open(pf_p).read()
+        if 'TestClearPageLRU' not in pf_s:
+            pf_s = pf_s.replace('PAGEFLAG(LRU, lru, PF_HEAD)', 'PAGEFLAG(LRU, lru, PF_HEAD)\n\tTESTCLEARFLAG(LRU, lru, PF_HEAD)', 1)
+            open(pf_p, 'w').write(pf_s)
+
+        # 4. mm/vmscan.c: corrige variaveis lru nao utilizadas e declaracao C99 apos codigo
+        vm_p = 'mm/vmscan.c'
+        vm_s = open(vm_p).read()
+        vm_s = vm_s.replace('int lru = page_lru(page);', 'int lru __maybe_unused = page_lru(page);')
+        vm_s = vm_s.replace('enum lru_list lru = page_lru_base_type(page);', 'enum lru_list lru __maybe_unused = page_lru_base_type(page);')
+        vm_s = re.sub(
+            r'([ \t]+)pmd_t val = pmd_read_atomic\(pmd \+ i\);\n',
+            r'\1pmd_t val;\n\1val = pmd_read_atomic(pmd + i);\n',
+            vm_s
+        )
+        open(vm_p, 'w').write(vm_s)
         EOF
+
+        # Desativa -Wdeclaration-after-statement em mm/ para compatibilidade C99 do MGLRU
+        grep -q "Wdeclaration-after-statement" mm/Makefile || echo 'ccflags-y += -Wno-declaration-after-statement' >> mm/Makefile
 
     - name: Configure Kernel
       run: |

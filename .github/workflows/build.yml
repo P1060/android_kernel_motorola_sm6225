@@ -69,7 +69,6 @@ jobs:
         cp -r $SRC/lib/lz4kd lib/
         rm -rf suki
 
-        # o zram do 4.19 precisa da API crypto_alg
         grep -q "crypto_register_alg" crypto/lz4kd.c
 
         SYMS=$(grep -ohE "CONFIG_[A-Z0-9_]+" lib/lz4kd/Makefile | sed 's/^CONFIG_//' | sort -u)
@@ -181,7 +180,6 @@ jobs:
           fi
         done < /tmp/lista_mglru.txt
 
-        # Ajustes de compilacao MGLRU
         python3 - <<'EOF'
         import glob, re
         def sub(p, a, b):
@@ -195,7 +193,6 @@ jobs:
             s = s.replace('struct lru_gen_struct', '#ifndef ANON_AND_FILE\n#define ANON_AND_FILE 2\n#endif\n\nstruct lru_gen_struct', 1)
             open(p, 'w').write(s)
 
-        # Define TestClearPageLRU em include/linux/page-flags.h (suporta qualquer politica de flag)
         pf_p = 'include/linux/page-flags.h'
         pf_s = open(pf_p).read()
         if 'TestClearPageLRU' not in pf_s:
@@ -327,7 +324,14 @@ jobs:
 
     - name: Salvar erros
       if: failure()
-      run: grep -A4 -E "error:|Error [0-9]" build.log > erros.txt || true
+      run: |
+        {
+          echo "=== ERROS DE COMPILACAO (CLANG) ==="
+          grep -A4 -E "error:|Error [0-9]|undefined reference" build.log || echo "Nenhum erro no build.log"
+          echo ""
+          echo "=== ULTIMAS 40 LINHAS DO BUILD.LOG ==="
+          tail -n 40 build.log || echo "build.log nao encontrado"
+        } > erros.txt
 
     - name: Enviar erros
       if: failure()

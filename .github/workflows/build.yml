@@ -252,18 +252,13 @@ jobs:
         swap_s = swap_s.replace('\tbool active = PageActive(page);\n', '\tbool active __maybe_unused = PageActive(page);\n')
         open(swap_p, 'w').write(swap_s)
 
-        # 2. arch/arm64/include/asm/pgtable.h: define fallback seguro para cpu_has_hw_af() e arch_has_hw_pte_young
+        # 2. arch/arm64/include/asm/pgtable.h: usa IS_ENABLED(CONFIG_ARM64_HW_AFDBM) direto
         pgt_p = 'arch/arm64/include/asm/pgtable.h'
         pgt_s = open(pgt_p).read()
         helper = (
-            '#include <asm/cpufeature.h>\n'
             'static inline bool mglru_cpu_has_hw_af(void)\n'
             '{\n'
-            '#ifdef CONFIG_ARM64_HW_AFDBM\n'
-            '\treturn cpus_have_const_cap(ARM64_HW_AF);\n'
-            '#else\n'
-            '\treturn false;\n'
-            '#endif\n'
+            '\treturn IS_ENABLED(CONFIG_ARM64_HW_AFDBM);\n'
             '}\n'
             '#undef arch_has_hw_pte_young\n'
             '#define arch_has_hw_pte_young mglru_cpu_has_hw_af\n'

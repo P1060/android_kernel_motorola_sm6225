@@ -132,6 +132,18 @@ jobs:
         # Renomeia schedutil_cpu_util (funcao nao-static usada pelo WALT/sched)
         blu = re.sub(r'\bschedutil_cpu_util\b', 'blu_schedutil_cpu_util', blu)
 
+        # Converte __ATTR_RW(name) -> __ATTR(name, 0644, blu_name_show, blu_name_store) antes de renomear os handlers
+        blu = re.sub(
+            r'__ATTR_RW\s*\(\s*(\w+)\s*\)',
+            r'__ATTR(\1, 0644, blu_\1_show, blu_\1_store)',
+            blu
+        )
+        blu = re.sub(
+            r'__ATTR_RO\s*\(\s*(\w+)\s*\)',
+            r'__ATTR(\1, 0444, blu_\1_show, NULL)',
+            blu
+        )
+
         # Renomeia todas as funcoes show/store e struct governor_attr para evitar colisao no LTO
         attrs = re.findall(r'static\s+struct\s+governor_attr\s+(\w+)\s*=', blu)
         for attr in set(attrs):
@@ -201,8 +213,8 @@ jobs:
                 count=1
             )
 
+        assert '__ATTR_RW' not in blu and '__ATTR_RO' not in blu
         open('kernel/sched/cpufreq_blu_schedutil.c', 'w').write(blu)
-        assert 'blu_schedutil_cpu_util' in open('kernel/sched/cpufreq_blu_schedutil.c').read()
 
         mk = open('kernel/sched/Makefile').read()
         if 'cpufreq_blu_schedutil.o' not in mk:

@@ -23,6 +23,10 @@ on:
         description: "Incluir governador blu_schedutil"
         type: boolean
         default: true
+      gpu_uv:
+        description: "Incluir GPU Undervolt (-1 nivel RPMh)"
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -113,6 +117,61 @@ jobs:
         i = s.index('\n', s.rindex('#include')) + 1
         open(p, 'w').write(s[:i] + decl + s[i:])
         EOF
+
+    - name: GPU Undervolt (-1 nivel RPMh)
+      if: ${{ inputs.gpu_uv }}
+      run: |
+        cat > /tmp/gpu_uv.py <<'EOF'
+        import glob, re
+
+        step_down = {
+            'RPMH_REGULATOR_LEVEL_TURBO_L1': 'RPMH_REGULATOR_LEVEL_TURBO',
+            'RPMH_REGULATOR_LEVEL_TURBO':    'RPMH_REGULATOR_LEVEL_NOM_L1',
+            'RPMH_REGULATOR_LEVEL_NOM_L1':   'RPMH_REGULATOR_LEVEL_NOM',
+            'RPMH_REGULATOR_LEVEL_NOM':      'RPMH_REGULATOR_LEVEL_SVS_L1',
+            'RPMH_REGULATOR_LEVEL_SVS_L1':   'RPMH_REGULATOR_LEVEL_SVS',
+            'RPMH_REGULATOR_LEVEL_SVS':      'RPMH_REGULATOR_LEVEL_LOW_SVS',
+            'RPMH_REGULATOR_LEVEL_LOW_SVS':  'RPMH_REGULATOR_LEVEL_MIN_SVS',
+            'RPMH_REGULATOR_LEVEL_MIN_SVS':  'RPMH_REGULATOR_LEVEL_MIN_SVS',
+        }
+
+        pattern = re.compile(r'\b(' + '|'.join(step_down.keys()) + r')\b')
+
+        def lower_corner(m):
+            return step_down[m.group(1)]
+
+        patched_files = 0
+        for path in glob.glob('arch/arm64/boot/dts/**/*.dts*', recursive=True):
+            with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+                content = f.read()
+            if 'gpu-opp-table' not in content and 'qcom,gpu-pwrlevels' not in content:
+                continue
+
+            new_content = content
+            # Baixa 1 degrau nos blocos gpu-opp-table
+            new_content = re.sub(
+                r'(gpu-opp-table\s*\{.*?\n\s*\};)',
+                lambda m: pattern.sub(lower_corner, m.group(1)),
+                new_content,
+                flags=re.S
+            )
+            # Baixa 1 degrau nos blocos qcom,gpu-pwrlevels (caso definam qcom,level)
+            new_content = re.sub(
+                r'(qcom,gpu-pwrlevels\s*\{.*?\n\s*\};)',
+                lambda m: pattern.sub(lower_corner, m.group(1)),
+                new_content,
+                flags=re.S
+            )
+
+            if new_content != content:
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(new_content)
+                print(f'GPU Undervolt aplicado em: {path}')
+                patched_files += 1
+
+        assert patched_files >= 1, 'Nenhum arquivo .dtsi de GPU com gpu-opp-table encontrado'
+        EOF
+        python3 /tmp/gpu_uv.py
 
     - name: Backport blu_schedutil
       if: ${{ inputs.blu_schedutil }}

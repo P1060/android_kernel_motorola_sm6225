@@ -122,14 +122,25 @@ jobs:
 
         src = open('kernel/sched/cpufreq_schedutil.c').read()
 
-        # Mantem trace_sugov_* intacto e renomeia apenas os simbolos do governador
+        # Mantem trace_sugov_* intacto e renomeia simbolos internos do governador
         blu = re.sub(r'(?<!trace_)sugov_', 'blugov_', src)
         blu = blu.replace('cpufreq_schedutil', 'cpufreq_blu_schedutil')
         blu = blu.replace('"schedutil"', '"blu_schedutil"')
         blu = blu.replace('CPU_FREQ_GOV_SCHEDUTIL', 'CPU_FREQ_GOV_BLU_SCHEDUTIL')
         blu = blu.replace('CPU_FREQ_DEFAULT_GOV_SCHEDUTIL', 'CPU_FREQ_DEFAULT_GOV_BLU_SCHEDUTIL')
 
-        # Se o kernel CAF ja tiver hispeed_load/hispeed_freq nativos, ajusta apenas hispeed_load e mantem a expressao original de hispeed_freq (onde policy nao esta no escopo)
+        # Renomeia schedutil_cpu_util (funcao nao-static usada pelo WALT/sched)
+        blu = re.sub(r'\bschedutil_cpu_util\b', 'blu_schedutil_cpu_util', blu)
+
+        # Renomeia todas as funcoes show/store e struct governor_attr para evitar colisao no LTO
+        attrs = re.findall(r'static\s+struct\s+governor_attr\s+(\w+)\s*=', blu)
+        for attr in set(attrs):
+            blu = re.sub(rf'\b{attr}_show\b', f'blu_{attr}_show', blu)
+            blu = re.sub(rf'\b{attr}_store\b', f'blu_{attr}_store', blu)
+            blu = re.sub(rf'static\s+struct\s+governor_attr\s+{attr}\b', f'static struct governor_attr blu_{attr}', blu)
+            blu = re.sub(rf'&{attr}\.attr\b', f'&blu_{attr}.attr', blu)
+
+        # Ajusta defaults do blu_schedutil
         if 'hispeed_freq' in blu:
             blu = re.sub(r'(tunables->hispeed_load\s*=\s*)\d+(\s*;)', r'\g<1>90\2', blu)
         else:
@@ -146,12 +157,12 @@ jobs:
                 count=1
             )
             hispeed_attrs = (
-                'static ssize_t hispeed_load_show(struct gov_attr_set *attr_set, char *buf)\n'
+                'static ssize_t blu_hispeed_load_show(struct gov_attr_set *attr_set, char *buf)\n'
                 '{\n'
                 '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
                 '\treturn sprintf(buf, "%u\\n", tunables->hispeed_load);\n'
                 '}\n\n'
-                'static ssize_t hispeed_load_store(struct gov_attr_set *attr_set, const char *buf, size_t count)\n'
+                'static ssize_t blu_hispeed_load_store(struct gov_attr_set *attr_set, const char *buf, size_t count)\n'
                 '{\n'
                 '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
                 '\tunsigned int val;\n'
@@ -160,12 +171,12 @@ jobs:
                 '\ttunables->hispeed_load = val;\n'
                 '\treturn count;\n'
                 '}\n\n'
-                'static ssize_t hispeed_freq_show(struct gov_attr_set *attr_set, char *buf)\n'
+                'static ssize_t blu_hispeed_freq_show(struct gov_attr_set *attr_set, char *buf)\n'
                 '{\n'
                 '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
                 '\treturn sprintf(buf, "%u\\n", tunables->hispeed_freq);\n'
                 '}\n\n'
-                'static ssize_t hispeed_freq_store(struct gov_attr_set *attr_set, const char *buf, size_t count)\n'
+                'static ssize_t blu_hispeed_freq_store(struct gov_attr_set *attr_set, const char *buf, size_t count)\n'
                 '{\n'
                 '\tstruct blugov_tunables *tunables = to_blugov_tunables(attr_set);\n'
                 '\tunsigned int val;\n'
@@ -174,12 +185,12 @@ jobs:
                 '\ttunables->hispeed_freq = val;\n'
                 '\treturn count;\n'
                 '}\n\n'
-                'static struct governor_attr hispeed_load = __ATTR_RW(hispeed_load);\n'
-                'static struct governor_attr hispeed_freq = __ATTR_RW(hispeed_freq);\n'
+                'static struct governor_attr blu_hispeed_load = __ATTR(hispeed_load, 0644, blu_hispeed_load_show, blu_hispeed_load_store);\n'
+                'static struct governor_attr blu_hispeed_freq = __ATTR(hispeed_freq, 0644, blu_hispeed_freq_show, blu_hispeed_freq_store);\n'
             )
             blu = re.sub(
                 r'(static struct attribute \*blugov_attributes\[\]\s*=\s*\{)',
-                hispeed_attrs + r'\n\1\n\t&hispeed_load.attr,\n\t&hispeed_freq.attr,',
+                hispeed_attrs + r'\n\1\n\t&blu_hispeed_load.attr,\n\t&blu_hispeed_freq.attr,',
                 blu,
                 count=1
             )
@@ -191,7 +202,7 @@ jobs:
             )
 
         open('kernel/sched/cpufreq_blu_schedutil.c', 'w').write(blu)
-        assert 'hispeed_freq' in open('kernel/sched/cpufreq_blu_schedutil.c').read()
+        assert 'blu_schedutil_cpu_util' in open('kernel/sched/cpufreq_blu_schedutil.c').read()
 
         mk = open('kernel/sched/Makefile').read()
         if 'cpufreq_blu_schedutil.o' not in mk:

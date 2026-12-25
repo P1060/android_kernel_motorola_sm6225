@@ -129,10 +129,9 @@ jobs:
         blu = blu.replace('CPU_FREQ_GOV_SCHEDUTIL', 'CPU_FREQ_GOV_BLU_SCHEDUTIL')
         blu = blu.replace('CPU_FREQ_DEFAULT_GOV_SCHEDUTIL', 'CPU_FREQ_DEFAULT_GOV_BLU_SCHEDUTIL')
 
-        # Se o kernel CAF ja tiver hispeed_load/hispeed_freq nativos, apenas ajusta os defaults do blu_schedutil
+        # Se o kernel CAF ja tiver hispeed_load/hispeed_freq nativos, ajusta apenas hispeed_load e mantem a expressao original de hispeed_freq (onde policy nao esta no escopo)
         if 'hispeed_freq' in blu:
             blu = re.sub(r'(tunables->hispeed_load\s*=\s*)\d+(\s*;)', r'\g<1>90\2', blu)
-            blu = re.sub(r'(tunables->hispeed_freq\s*=\s*)[^;]+(;)', r'\g<1>policy->max\2', blu)
         else:
             blu = re.sub(
                 r'(struct blugov_tunables\s*\{)',
